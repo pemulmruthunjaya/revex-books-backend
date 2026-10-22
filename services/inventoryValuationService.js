@@ -157,6 +157,7 @@ async function approveCost(cx, x) {
   const components = require("./inventoryValuationComponentService");
   components.verifyCost(await components.read(cx, x.company_id), source, revision.payload);
   if (source.document_type === "OPENING" && String(revision.creator_id) === String(x.actor_id)) m.fail("IV_SEPARATE_OPENING_APPROVER_REQUIRED");
+  await require("./inventoryEvidenceCapability").independentApprover(cx, revision.creator_id, x.actor_id, x.company_id);
   if (!rows.some(r => r.kind === "SUBMISSION" && r.target_id === revision.id)) m.fail("IV_SUBMISSION_REQUIRED");
   if (rows.some(r => r.kind === "REJECTION" && r.target_id === revision.id)) m.fail("IV_COST_REJECTED");
   if (rows.some(r => r.kind === "APPROVAL" && r.target_id === revision.id && r.idempotency_key !== x.idempotency_key)) m.fail("IV_ALREADY_APPROVED");

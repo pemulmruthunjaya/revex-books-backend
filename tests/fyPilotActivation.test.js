@@ -31,6 +31,7 @@ class Fixture {
     for(const [table,field]of Object.entries({business_profiles:"profiles",plans:"plans",company_subscriptions:"subscriptions",subscription_periods:"periods",audit_logs:"audits"}))if(sql.includes(`FROM ${table} `))return [structuredClone(this[field])];
     if(sql.includes("FROM companies"))return [[this.company]];
     if(sql.includes("FROM users"))return [[this.user]];
+    if(sql.includes("FROM internal_member_invitations"))return [[]];
     if(sql.includes("FROM user_company_memberships"))return [[{membership_role:"owner",is_active:1}]];
     if(sql.includes("FROM financial_years"))return [[this.fy]];
     if(sql.includes("FROM accounts"))return [sql.includes("AND id=?")?this.accounts.filter(a=>a.id===String(args[1])):this.accounts];

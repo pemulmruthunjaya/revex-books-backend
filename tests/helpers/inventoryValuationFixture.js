@@ -6,6 +6,7 @@ class Fixture {
   constructor() { this.rows = []; this.operations = []; this.stock = new Map(); this.counters = new Map(); this.calls = []; this.status = "OPEN"; this.owner = "2"; this.conflict = null; this.missing = new Set(); }
   async query(sql, p = []) {
     this.calls.push([sql, p]);
+    if (sql.includes("FROM internal_member_invitations")) return [[]];
     if (sql === "DO 0") return [{ serverStatus: this.autocommitOnly ? 2 : 3 }];
     const table = tables[p[0]];
     if (sql.includes("NUMERIC_PRECISION")) return [[{ DATA_TYPE: "decimal", NUMERIC_PRECISION: 12, NUMERIC_SCALE: 2, IS_NULLABLE: "NO", EXTRA: "" }]];

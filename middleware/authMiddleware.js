@@ -29,7 +29,8 @@ module.exports = async (req, res, next) => {
 
     const [users] = await db.query(
       `SELECT id, name, email, role, access_role, permissions, is_active, company_id,
-              must_change_password, password_changed_at, activation_required
+              must_change_password, password_changed_at, activation_required,
+              EXISTS(SELECT 1 FROM internal_member_invitations im WHERE im.target_user_id=users.id) internal_member
        FROM users
        WHERE id = ?
        LIMIT 1`,
@@ -71,7 +72,15 @@ module.exports = async (req, res, next) => {
       is_active: Number(user.is_active),
       must_change_password: Number(user.must_change_password) === 1,
       password_changed_at: user.password_changed_at,
+      evidencePreparer: false,
     };
+
+    if (Number(user.internal_member) === 1) {
+      const capability = require("../services/inventoryEvidenceCapability");
+      if (!capability.allowedRequest(req)) return res.status(403).json({ code: "IV_EVIDENCE_CAPABILITY_DENIED" });
+      await capability.assertMember(db, user.id, req.user.company_id);
+      req.user.evidencePreparer = true;
+    }
 
     if (
       req.user.must_change_password &&

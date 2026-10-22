@@ -78,6 +78,7 @@ async function exercise(method, vendor, disappears=false, billDate="2026-08-12",
         return [[...((vendor===7||allowVendor)&&!(disappears&&lookups===2)?[{id:vendor}]:[])]];
       }
       if(sql.includes("FROM financial_years"))return [[{id:2026,company_id:4,start_date:"2026-04-01",end_date:"2027-03-31",status:"OPEN"}]];
+      if(sql.includes("FROM internal_member_invitations"))return [[]];
       if(sql.includes("SELECT id, status, stock_posted"))return [[{id:81,status:"Unpaid",stock_posted:1,source_grn_id:null,financial_year_id:2026}]];
       if(sql.includes("SELECT bi.product_id"))return [[{product_id:9,quantity:1}]];
       if(sql.includes("SELECT id, name FROM products"))return [[{id:9,name:"Item"}]];

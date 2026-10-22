@@ -18,7 +18,7 @@ router.post("/login", login);          // OWNER login
 router.post("/staff/login", staffLogin); // STAFF login
 router.post("/forgot-password", forgotPassword);
 router.post("/reset-password", resetPassword);
-router.post("/activate-account", trialInvitations.activate);
+router.post("/activate-account", require("../controllers/internalMemberActivationController"));
 router.post("/change-password", authMiddleware, changePassword);
 
 module.exports = router;

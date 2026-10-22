@@ -30,6 +30,10 @@ const allowAccess = (allowedRoles = [], options = {}) => {
   const readOnlyRoles = options.readOnlyRoles || [];
 
   return (req, res, next) => {
+    if (req.user?.evidencePreparer) {
+      return require("../services/inventoryEvidenceCapability").allowedRequest(req)
+        ? next() : res.status(403).json({ code: "IV_EVIDENCE_CAPABILITY_DENIED" });
+    }
     const role = getAccessRole(req.user);
     const action = options.action || getActionFromMethod(req.method);
     const permissionAllowed = hasModulePermission(

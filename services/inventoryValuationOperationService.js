@@ -18,6 +18,7 @@ async function begin(cx, company, actor, key, action, input) {
   if (companies.length !== 1) m.fail("IV_COMPANY_NOT_FOUND");
   const [actors] = await cx.query("SELECT id,role FROM users WHERE id=? AND company_id=? AND is_active=1 FOR SHARE", [actor, company]);
   if (actors.length !== 1) m.fail("IV_ACTOR_NOT_AUTHORIZED");
+  await require("./inventoryEvidenceCapability").guardAction(cx, actor, company, action);
   const fingerprint = m.fingerprint(normalized({ action, actor, input }));
   const [rows] = await cx.query("SELECT action,fingerprint,result FROM iv_operations WHERE company_id=? AND operation_key=? FOR UPDATE", [company, key]);
   if (rows.length > 1) m.fail("IV_OPERATION_CORRUPT");
