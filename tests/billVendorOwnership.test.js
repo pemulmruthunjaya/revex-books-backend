@@ -178,8 +178,6 @@ test("entry-point audit: inherited GRN/PO identity, blocked imports and unchange
 test("vendor payment rejects foreign vendor or foreign bill before transaction DML",async()=>{
   const old={query:db.query,get:db.getConnection};
   db.query=async sql=>{
-    if(sql.includes("information_schema"))return [[{present:1}]];
-    if(sql.includes("UPDATE bills b"))return [{affectedRows:0}]; // Existing schema initialization, not redesigned here.
     throw Error("Unexpected pool query");
   };
   delete require.cache[require.resolve("../services/vendorPaymentService")];
@@ -191,6 +189,8 @@ test("vendor payment rejects foreign vendor or foreign bill before transaction D
         beginTransaction:async()=>{},rollback:async()=>{},release:()=>{},commit:async()=>assert.fail("commit"),
         query:async(sql,params)=>{
           calls.push(sql);
+          const schema = require("./helpers/paymentSchemaFixture").paymentSchemaQuery(sql, params);
+          if (schema) return schema;
           if(sql.includes("FROM financial_years"))return [[{id:2026,company_id:4,status:"OPEN"}]];
           if(sql.includes("SELECT id,journal_entry_id"))return [[]];
           if(sql.includes("FROM bills b INNER JOIN vendors")){

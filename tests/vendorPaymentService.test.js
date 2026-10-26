@@ -1,5 +1,6 @@
 const assert = require("assert");
 const db = require("../db/connection");
+const { paymentSchemaQuery } = require("./helpers/paymentSchemaFixture");
 
 const run = async () => {
   const originalQuery = db.query;
@@ -7,9 +8,6 @@ const run = async () => {
   const calls = [];
 
   db.query = async (sql) => {
-    if (sql.includes("information_schema.COLUMNS")) return [[{ present: 1 }]];
-    if (sql.includes("information_schema.STATISTICS")) return [[{ present: 1 }]];
-    if (sql.includes("UPDATE bills b")) return [{ affectedRows: 0 }];
     throw new Error(`Unexpected pool query: ${sql}`);
   };
 
@@ -20,6 +18,8 @@ const run = async () => {
     release: () => {},
     query: async (sql, params) => {
       calls.push({ sql, params });
+      const schema = paymentSchemaQuery(sql, params);
+      if (schema) return schema;
       if (sql.includes("FROM iv_operations")) return [[]]; // no approved GL cutover
       if (sql.includes("FROM financial_years")) return [[{ id: 2026, company_id: 2, code: "FY26", name: "FY 2026", start_date: "2026-04-01", end_date: "2027-03-31", status: "OPEN", is_default: 1, source: "MANUAL", created_by: 3 }]];
       if (sql.includes("SELECT id,journal_entry_id FROM vendor_payments")) return [[]];

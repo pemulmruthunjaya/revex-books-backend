@@ -3,7 +3,6 @@ const { isCashBankAccount } = require("./receiptEntryService");
 const { requireFinancialYearForPosting, requireFinancialYearForMutation, rejectClientFinancialYear } = require("./financialYearService");
 
 const METHODS = ["Cash", "Bank Transfer", "UPI", "Cheque", "Card", "Other"];
-let schemaReady = false;
 
 const paymentError = (message, status = 400) => Object.assign(new Error(message), { status });
 const calculatePaymentState = (total, alreadyPaid, paymentAmount) => {
@@ -16,64 +15,8 @@ const calculatePaymentState = (total, alreadyPaid, paymentAmount) => {
   };
 };
 
-const ensureColumn = async (table, column, definition) => {
-  const [rows] = await db.query(
-    `SELECT 1 FROM information_schema.COLUMNS
-     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?`,
-    [table, column]
-  );
-  if (!rows.length) await db.query(`ALTER TABLE \`${table}\` ADD COLUMN ${definition}`);
-};
-
-const ensureVendorPaymentSchema = async () => {
-  if (schemaReady) return;
-  await ensureColumn("vendor_payments", "paid_from_account_id", "paid_from_account_id INT NULL AFTER payment_method");
-  await ensureColumn("vendor_payments", "reference_number", "reference_number VARCHAR(120) NULL AFTER paid_from_account_id");
-  await ensureColumn("vendor_payments", "created_by", "created_by INT NULL AFTER company_id");
-  await ensureColumn("vendor_payments", "journal_entry_id", "journal_entry_id BIGINT NULL AFTER created_by");
-  await ensureColumn("vendor_payments", "idempotency_key", "idempotency_key VARCHAR(100) NULL AFTER journal_entry_id");
-  await ensureColumn("vendor_payments", "status", "status VARCHAR(20) NOT NULL DEFAULT 'SUCCESS' AFTER idempotency_key");
-  await ensureColumn("bills", "paid_amount", "paid_amount DECIMAL(15,2) NOT NULL DEFAULT 0 AFTER total_amount");
-  await ensureColumn("bills", "due_amount", "due_amount DECIMAL(15,2) NOT NULL DEFAULT 0 AFTER paid_amount");
-  await ensureColumn("journal_entries", "vendor_id", "vendor_id INT NULL AFTER company_id");
-  await ensureColumn("journal_entries", "source_type", "source_type VARCHAR(50) NULL AFTER vendor_id");
-  await ensureColumn("journal_entries", "source_id", "source_id BIGINT NULL AFTER source_type");
-  const [indexes] = await db.query(
-    `SELECT 1 FROM information_schema.STATISTICS
-     WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='vendor_payments'
-       AND INDEX_NAME='uq_vendor_payment_submission'`
-  );
-  if (!indexes.length) {
-    await db.query(
-      "CREATE UNIQUE INDEX uq_vendor_payment_submission ON vendor_payments(company_id, idempotency_key)"
-    );
-  }
-  const [journalIndexes] = await db.query(
-    `SELECT 1 FROM information_schema.STATISTICS
-     WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='journal_entries'
-       AND INDEX_NAME='uq_journal_source'`
-  );
-  if (!journalIndexes.length) {
-    await db.query(
-      "CREATE UNIQUE INDEX uq_journal_source ON journal_entries(company_id, source_type, source_id)"
-    );
-  }
-  await db.query(
-    `UPDATE bills b
-     LEFT JOIN (
-       SELECT bill_id, company_id, SUM(amount) paid
-       FROM vendor_payments WHERE status='SUCCESS'
-       GROUP BY bill_id, company_id
-     ) p ON p.bill_id=b.id AND p.company_id=b.company_id
-     SET b.paid_amount=GREATEST(COALESCE(p.paid,0), IF(b.status='Paid',b.total_amount,0)),
-         b.due_amount=GREATEST(b.total_amount-GREATEST(COALESCE(p.paid,0),IF(b.status='Paid',b.total_amount,0)),0),
-         b.status=CASE
-           WHEN GREATEST(b.total_amount-GREATEST(COALESCE(p.paid,0),IF(b.status='Paid',b.total_amount,0)),0)<=0 THEN 'Paid'
-           WHEN GREATEST(COALESCE(p.paid,0),IF(b.status='Paid',b.total_amount,0))>0 THEN 'Partial Paid'
-           ELSE 'Unpaid' END`
-  );
-  schemaReady = true;
-};
+const ensureVendorPaymentSchema = (executor = db) =>
+  require("./paymentRuntimeSchema").assertPaymentSchema(executor, "vendor");
 
 const findPayableAccount = async (connection, companyId, date) => {
   const gl = require("./inventoryGlService");
@@ -113,7 +56,6 @@ const recordVendorPayment = async (body, user) => {
     return annual.transaction(db, connection => annual.postSettlement(connection, body, user, "VENDOR"));
   }
   rejectClientFinancialYear(body);
-  await ensureVendorPaymentSchema();
   const companyId = user.company_id;
   const createdBy = user.user_id || user.id || null;
   const amount = Number(body.amount || 0);
@@ -130,6 +72,7 @@ const recordVendorPayment = async (body, user) => {
   try {
     await connection.beginTransaction();
     const financialYear = await requireFinancialYearForPosting(companyId, body.payment_date, connection);
+    await ensureVendorPaymentSchema(connection);
     const [duplicate] = await connection.query(
       `SELECT id,journal_entry_id FROM vendor_payments
        WHERE company_id=? AND idempotency_key=? LIMIT 1`,

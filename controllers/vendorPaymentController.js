@@ -12,6 +12,9 @@ exports.createVendorPayment = async (req, res) => {
       ...result,
     });
   } catch (error) {
+    if (["RECEIPT_SCHEMA_NOT_READY", "VENDOR_PAYMENT_SCHEMA_NOT_READY"].includes(error.code)) {
+      return res.status(503).json({ success: false, code: error.code, message: error.message });
+    }
     console.error("Create vendor payment error:", error);
     return res.status(error.status || 500).json({
       message: error.status ? error.message : "Failed to record vendor payment",
@@ -55,6 +58,9 @@ exports.getVendorPayments = async (req, res) => {
     );
     return res.json(payments);
   } catch (error) {
+    if (["RECEIPT_SCHEMA_NOT_READY", "VENDOR_PAYMENT_SCHEMA_NOT_READY"].includes(error.code)) {
+      return res.status(503).json({ success: false, code: error.code, message: error.message });
+    }
     console.error("Get vendor payments error:", error);
     return res.status(500).json({ message: "Failed to fetch vendor payments" });
   }

@@ -18,87 +18,8 @@ const pendingReceiptNumber = (idempotencyKey) =>
     .digest("hex")
     .slice(0, 48)}`;
 
-let schemaReady = false;
-
-const ensurePaymentsReceiptColumn = async () => {
-  const [columns] = await db.query(
-    "SHOW COLUMNS FROM payments LIKE 'receipt_entry_id'"
-  );
-  if (!columns.length) {
-    await db.query(
-      "ALTER TABLE payments ADD COLUMN receipt_entry_id BIGINT UNSIGNED NULL"
-    );
-  }
-  const [uniqueIndexes] = await db.query(
-    "SHOW INDEX FROM payments WHERE Key_name = 'uq_payments_receipt_entry'"
-  );
-  if (uniqueIndexes.length) {
-    await db.query("DROP INDEX uq_payments_receipt_entry ON payments");
-  }
-  const [indexes] = await db.query(
-    "SHOW INDEX FROM payments WHERE Key_name = 'idx_payments_receipt_entry'"
-  );
-  if (!indexes.length) {
-    await db.query(
-      "CREATE INDEX idx_payments_receipt_entry ON payments (receipt_entry_id)"
-    );
-  }
-};
-
-const ensureReceiptEntrySchema = async () => {
-  if (schemaReady) return;
-
-  await db.query(`
-    CREATE TABLE IF NOT EXISTS receipt_entries (
-      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-      receipt_number VARCHAR(60) NOT NULL,
-      receipt_date DATE NOT NULL,
-      receipt_type ENUM('CUSTOMER','OTHER','ADVANCE') NOT NULL,
-      customer_id BIGINT UNSIGNED NULL,
-      invoice_id BIGINT UNSIGNED NULL,
-      received_in_account_id BIGINT UNSIGNED NOT NULL,
-      received_from_account_id BIGINT UNSIGNED NOT NULL,
-      amount DECIMAL(15,2) NOT NULL,
-      payment_mode VARCHAR(40) NOT NULL,
-      reference_number VARCHAR(120) NULL,
-      narration VARCHAR(500) NULL,
-      company_id BIGINT UNSIGNED NOT NULL,
-      created_by BIGINT UNSIGNED NOT NULL,
-      journal_entry_id BIGINT UNSIGNED NULL,
-      payment_id BIGINT UNSIGNED NULL,
-      advance_id BIGINT UNSIGNED NULL,
-      idempotency_key VARCHAR(80) NOT NULL,
-      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY (id),
-      UNIQUE KEY uq_receipt_company_number (company_id, receipt_number),
-      UNIQUE KEY uq_receipt_company_idempotency (company_id, idempotency_key),
-      KEY idx_receipt_company_date (company_id, receipt_date),
-      KEY idx_receipt_customer (company_id, customer_id),
-      KEY idx_receipt_invoice (company_id, invoice_id)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-  `);
-
-  await db.query(`
-    CREATE TABLE IF NOT EXISTS customer_advances (
-      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-      company_id BIGINT UNSIGNED NOT NULL,
-      customer_id BIGINT UNSIGNED NOT NULL,
-      receipt_entry_id BIGINT UNSIGNED NOT NULL,
-      original_amount DECIMAL(15,2) NOT NULL,
-      unapplied_amount DECIMAL(15,2) NOT NULL,
-      status ENUM('UNAPPLIED','PARTIALLY_APPLIED','APPLIED','CANCELLED') NOT NULL DEFAULT 'UNAPPLIED',
-      created_by BIGINT UNSIGNED NOT NULL,
-      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-      PRIMARY KEY (id),
-      UNIQUE KEY uq_customer_advance_receipt (company_id, receipt_entry_id),
-      KEY idx_customer_advances_customer (company_id, customer_id, status)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-  `);
-
-  await ensurePaymentsReceiptColumn();
-  schemaReady = true;
-};
+const ensureReceiptEntrySchema = (executor = db) =>
+  require("./paymentRuntimeSchema").assertPaymentSchema(executor, "receipt");
 
 const accountSearchText = (account) =>
   [
@@ -706,7 +627,7 @@ const createReceipt = async (body, user) => {
       const fy = await requireFinancialYearForPosting(Number(user.company_id), body.receipt_date, connection);
       await resolveAccountsReceivable(connection, user.company_id, fy.id);
     }
-    await ensureReceiptEntrySchema();
+    await ensureReceiptEntrySchema(connection);
     const result = await postReceipt(connection, body, user);
     if (result.duplicate) await connection.rollback();
     else await connection.commit();

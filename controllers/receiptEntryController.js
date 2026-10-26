@@ -102,6 +102,9 @@ exports.getReceiptOptions = async (req, res) => {
       },
     });
   } catch (error) {
+    if (["RECEIPT_SCHEMA_NOT_READY", "VENDOR_PAYMENT_SCHEMA_NOT_READY"].includes(error.code)) {
+      return res.status(503).json({ success: false, code: error.code, message: error.message });
+    }
     console.error("Receipt options error:", error.message);
     res.status(500).json({
       success: false,
@@ -125,6 +128,9 @@ exports.getCustomerInvoices = async (req, res) => {
     }
     res.json({ success: true, data: result });
   } catch (error) {
+    if (["RECEIPT_SCHEMA_NOT_READY", "VENDOR_PAYMENT_SCHEMA_NOT_READY"].includes(error.code)) {
+      return res.status(503).json({ success: false, code: error.code, message: error.message });
+    }
     console.error("Receipt customer invoices error:", error.message);
     res.status(500).json({
       success: false,
@@ -144,6 +150,9 @@ exports.createReceiptEntry = async (req, res) => {
       ...result,
     });
   } catch (error) {
+    if (["RECEIPT_SCHEMA_NOT_READY", "VENDOR_PAYMENT_SCHEMA_NOT_READY"].includes(error.code)) {
+      return res.status(503).json({ success: false, code: error.code, message: error.message });
+    }
     console.error("Receipt creation error:", {
       companyId: req.user.company_id,
       status: error.status || 500,
@@ -206,6 +215,9 @@ exports.getReceiptEntryById = async (req, res) => {
     }
     res.json({ success: true, data: receipt });
   } catch (error) {
+    if (["RECEIPT_SCHEMA_NOT_READY", "VENDOR_PAYMENT_SCHEMA_NOT_READY"].includes(error.code)) {
+      return res.status(503).json({ success: false, code: error.code, message: error.message });
+    }
     console.error("Get receipt voucher error:", error.message);
     res.status(500).json({
       success: false,
