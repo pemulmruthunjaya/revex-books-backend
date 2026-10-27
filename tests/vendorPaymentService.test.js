@@ -38,7 +38,7 @@ const run = async () => {
       return [{ affectedRows: 1 }];
     },
   };
-  db.getConnection = async () => connection;
+  db.getConnection = async () => require("./helpers/paymentSchemaFixture").paymentConnectionFixture(connection);
 
   delete require.cache[require.resolve("../services/vendorPaymentService")];
   const { calculatePaymentState, recordVendorPayment } = require("../services/vendorPaymentService");

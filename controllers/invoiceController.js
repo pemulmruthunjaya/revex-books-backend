@@ -482,9 +482,12 @@ const createInvoiceRecord = async ({ body, user, connection = db }) => {
     }
 
     await require("../services/accountsReceivableResolver").resolveAccountsReceivable(connection, company_id, financialYear.id);
+    // Embedded receipt readiness must be held on the invoice transaction before
+    // invoice numbering, stock, invoice or accounting writes can begin.
+    if (body.settlement != null) await require("../services/paymentTransactionReadiness").assertPaymentTransaction(connection, "receipt");
     const inventoryGl = require("../services/inventoryGlService");
     const valued = await inventoryGl.preflightSale(connection, company_id, created_by, invoice_date, items);
-    if (valued) await require("../services/reportSchemaService").assertReportSchemaReady(connection, [
+    if (valued || body.settlement != null) await require("../services/reportSchemaService").assertReportSchemaReady(connection, [
       { table: "invoices", columns: ["request_id", "financial_year_id", "overall_discount_amount", "additional_discount_amount", "round_off_amount"] },
       { table: "invoice_items", columns: ["product_id", "quantity", "mrp", "discount_amount", "serial_numbers_json", "expiry_date"] },
     ]);
@@ -811,8 +814,8 @@ const executeInvoiceCreationRequest = async ({
 exports.executeInvoiceCreationRequest = executeInvoiceCreationRequest;
 
 exports.createInvoice = async (req, res) => {
-  await ensureReceiptEntrySchema();
   try {
+    if (req.body.settlement != null) await ensureReceiptEntrySchema();
     const result = await executeInvoiceCreationRequest({
       body: req.body,
       user: req.user,

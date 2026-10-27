@@ -118,6 +118,14 @@ const postSettlement = async (cx, body, user, partyType) => {
   const cashId = id(partyType === "CUSTOMER" ? body.received_in_account_id : body.paid_from_account_id);
   const fingerprint = digest({ partyType, partyId, businessDate, cashId, selection, method: body.payment_mode || body.payment_method, reference: body.reference_number || null });
   const fyId = await lockScope(cx, companyId, actor, businessDate);
+  // Hold all annual contract metadata for the transaction, then revalidate it.
+  const readiness = require("./annualSubledgerReadinessService");
+  const tables = [...new Set(Object.values(readiness.foreignKeys).flatMap(([table,,target])=>[table,target]))].sort();
+  for (const table of tables) await cx.query(`SELECT * FROM \`${table}\` LIMIT 0`);
+  const lockedSchema = await readiness.inspectAnnualSchema(cx);
+  if (!lockedSchema.ready) fail("ANNUAL_SCHEMA_NOT_READY",503);
+  await require("./paymentTransactionReadiness").assertPaymentTransaction(cx,partyType==="CUSTOMER"?"receipt":"vendor");
+  const cash = await require("./annualSettlementAccountResolver").resolveAnnualSettlementAccount(cx, {companyId,fyId,accountId:cashId,businessDate,lock:true});
   const [prior] = await cx.query("SELECT * FROM annual_subledger_allocations WHERE company_id=? AND idempotency_key=? ORDER BY opening_item_id FOR UPDATE", [companyId, key]);
   if (prior.length) {
     assertReplayMatches(prior, selection, fingerprint);
@@ -144,18 +152,17 @@ const postSettlement = async (cx, body, user, partyType) => {
           (SELECT fy.end_date FROM financial_years fy WHERE fy.id=?) <=
           (SELECT fy.end_date FROM financial_years fy WHERE fy.id=r.effective_to_financial_year_id))
     WHERE a.company_id=? AND a.status=1 AND (a.id=? OR r.role=?) ORDER BY a.id FOR UPDATE`, [fyId, fyId, companyId, cashId, role]);
-  const cash = accounts.find(row => Number(row.id) === cashId && ["CASH", "BANK"].includes(row.role) && row.account_type === "ASSET");
+
   const controls = receivable ? [receivable] : accounts.filter(row => row.role === role && row.account_type === "LIABILITY");
-  if (!cash || controls.length !== 1) fail("ANNUAL_ACCOUNT_ROLE_REQUIRED");
+  if (controls.length !== 1) fail("ANNUAL_ACCOUNT_ROLE_REQUIRED");
   if (partyType === "CUSTOMER") {
     const receiptService = require("./receiptEntryService");
     const method = receiptService.normalizePaymentMethod(body.payment_mode || body.payment_method || "cash");
-    receiptService.validateReceiptDestination(cash, method);
+    if ((method === "cash" && cash.role !== "CASH") || (["bank","upi","card","cheque"].includes(method) && cash.role !== "BANK")) fail("INVALID_SETTLEMENT_ACCOUNT",400);
   } else {
     const vendorService = require("./vendorPaymentService");
     if (!vendorService.METHODS.includes(body.payment_method)) fail("ANNUAL_PAYMENT_METHOD_INVALID", 400);
-    const { isCashBankAccount } = require("./receiptEntryService");
-    if (!isCashBankAccount(cash)) fail("ANNUAL_ACCOUNT_INVALID", 400);
+
   }
   const amount = money(minor(body.amount));
   const journalId = await journal(cx, { companyId, fyId, key, businessDate, actor, amount,

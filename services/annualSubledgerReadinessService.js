@@ -71,12 +71,14 @@ const triggers = {
 const checks = ["chk_annual_opening_lineage", "chk_annual_allocation_amount", "chk_annual_allocation_payment", "chk_annual_reversal_amount", "chk_annual_reversal_reason"];
 const inspectAnnualSchema = async executor => {
   try {
+    const [[identity]] = await executor.query("SELECT DATABASE() AS annual_schema,@@foreign_key_checks AS foreign_key_checks");
+    if (!identity?.annual_schema || Number(identity.foreign_key_checks)!==1) return {ready:false,blockers:[{code:"ANNUAL_SCHEMA_FK_INCOMPATIBLE",count:1}]};
     const [tables] = await executor.query("SELECT TABLE_NAME,ENGINE,TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()");
     const [cs] = await executor.query("SELECT TABLE_NAME,COLUMN_NAME,COLUMN_TYPE,IS_NULLABLE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE()");
-    const [ks] = await executor.query(`SELECT TABLE_NAME,CONSTRAINT_NAME,COLUMN_NAME,REFERENCED_TABLE_NAME,REFERENCED_COLUMN_NAME,ORDINAL_POSITION
+    const [ks] = await executor.query(`SELECT TABLE_NAME,CONSTRAINT_NAME,COLUMN_NAME,REFERENCED_TABLE_SCHEMA,REFERENCED_TABLE_NAME,REFERENCED_COLUMN_NAME,ORDINAL_POSITION
       FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=DATABASE() AND REFERENCED_TABLE_NAME IS NOT NULL ORDER BY CONSTRAINT_NAME,ORDINAL_POSITION`);
-    const [rs] = await executor.query("SELECT CONSTRAINT_NAME,DELETE_RULE,UPDATE_RULE FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=DATABASE()");
-    const [ix] = await executor.query("SELECT TABLE_NAME,INDEX_NAME,COLUMN_NAME,NON_UNIQUE,SEQ_IN_INDEX FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() ORDER BY INDEX_NAME,SEQ_IN_INDEX");
+    const [rs] = await executor.query("SELECT TABLE_NAME,CONSTRAINT_NAME,UNIQUE_CONSTRAINT_SCHEMA,REFERENCED_TABLE_NAME,DELETE_RULE,UPDATE_RULE FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=DATABASE()");
+    const [ix] = await executor.query("SELECT TABLE_NAME,INDEX_NAME,COLUMN_NAME,NON_UNIQUE,SEQ_IN_INDEX,SUB_PART,EXPRESSION FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() ORDER BY INDEX_NAME,SEQ_IN_INDEX");
     const [ts] = await executor.query("SELECT TRIGGER_NAME,EVENT_OBJECT_TABLE,EVENT_MANIPULATION,ACTION_TIMING,ACTION_STATEMENT FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE()");
     const [ch] = await executor.query("SELECT CONSTRAINT_NAME,ENFORCED FROM information_schema.TABLE_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=DATABASE() AND CONSTRAINT_TYPE='CHECK'");
     const [clauses] = await executor.query("SELECT CONSTRAINT_NAME,CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA=DATABASE()");
@@ -91,14 +93,17 @@ const inspectAnnualSchema = async executor => {
     }
     for (const [name, [table, fields, target, refs]] of Object.entries(foreignKeys)) {
       const rows = ks.filter(r => r.CONSTRAINT_NAME === name && r.TABLE_NAME === table);
-      const rule = rs.find(r => r.CONSTRAINT_NAME === name);
+      const rules = rs.filter(r => r.CONSTRAINT_NAME === name && r.TABLE_NAME === table);
+      const rule = rules[0];
       if (rows.map(r => r.COLUMN_NAME).join(",") !== fields || rows.map(r => r.REFERENCED_COLUMN_NAME).join(",") !== refs
-        || rows.some((r, i) => r.REFERENCED_TABLE_NAME !== target || Number(r.ORDINAL_POSITION) !== i + 1) || !rule
+        || rows.some((r, i) => r.REFERENCED_TABLE_SCHEMA !== identity.annual_schema || r.REFERENCED_TABLE_NAME !== target || Number(r.ORDINAL_POSITION) !== i + 1) || rules.length!==1
+        || rule.UNIQUE_CONSTRAINT_SCHEMA!==identity.annual_schema || rule.REFERENCED_TABLE_NAME!==target
         || !["RESTRICT", "NO ACTION"].includes(rule.DELETE_RULE) || !["RESTRICT", "NO ACTION"].includes(rule.UPDATE_RULE)) failures.push("ANNUAL_SCHEMA_FK_INCOMPATIBLE");
       const targetKey = refs.split(",");
-      const targetHasUniqueKey = ix.some(index => index.TABLE_NAME === target && Number(index.NON_UNIQUE) === 0 && targetKey.every((field, i) =>
+      const targetHasUniqueKey = ix.some(index => index.TABLE_NAME === target && Number(index.NON_UNIQUE) === 0 &&
+        ix.filter(r=>r.TABLE_NAME===target && r.INDEX_NAME===index.INDEX_NAME).length===targetKey.length && targetKey.every((field, i) =>
         ix.some(row => row.TABLE_NAME === target && row.INDEX_NAME === index.INDEX_NAME && Number(row.NON_UNIQUE) === 0
-          && Number(row.SEQ_IN_INDEX) === i + 1 && row.COLUMN_NAME === field)));
+          && Number(row.SEQ_IN_INDEX) === i + 1 && row.COLUMN_NAME === field && row.SUB_PART==null && row.EXPRESSION==null)));
       if (!targetHasUniqueKey) failures.push("ANNUAL_SCHEMA_FK_TARGET_UNIQUE_KEY_MISSING");
     }
     for (const [name, [table, fields]] of Object.entries(indexes)) {
@@ -117,6 +122,9 @@ const inspectAnnualSchema = async executor => {
         || checkFragments[name].some(fragment => !clause.includes(fragment))) failures.push("ANNUAL_SCHEMA_CHECK_MISSING");
     }
     return { ready: !failures.length, blockers: [...new Set(failures)].sort().map(code => ({ code, count: failures.filter(x => x === code).length })) };
-  } catch { return { ready: false, blockers: [{ code: "ANNUAL_SCHEMA_INSPECTION_FAILED", count: 1 }] }; }
+  } catch (error) {
+    if (!["ER_NO_SUCH_TABLE","ER_BAD_FIELD_ERROR"].includes(error.code)) throw error;
+    return { ready: false, blockers: [{ code: "ANNUAL_SCHEMA_INSPECTION_FAILED", count: 1 }] };
+  }
 };
 module.exports = { inspectAnnualSchema, columns, foreignKeys, indexes, triggers, checks, checkFragments };

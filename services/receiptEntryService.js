@@ -627,7 +627,7 @@ const createReceipt = async (body, user) => {
       const fy = await requireFinancialYearForPosting(Number(user.company_id), body.receipt_date, connection);
       await resolveAccountsReceivable(connection, user.company_id, fy.id);
     }
-    await ensureReceiptEntrySchema(connection);
+    await require("./paymentTransactionReadiness").assertPaymentTransaction(connection, "receipt");
     const result = await postReceipt(connection, body, user);
     if (result.duplicate) await connection.rollback();
     else await connection.commit();

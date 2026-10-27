@@ -185,7 +185,7 @@ test("vendor payment rejects foreign vendor or foreign bill before transaction D
   try {
     for(const scenario of ["foreignVendor","foreignBill"]){
       const calls=[];
-      db.getConnection=async()=>({
+      db.getConnection=async()=>require("./helpers/paymentSchemaFixture").paymentConnectionFixture({
         beginTransaction:async()=>{},rollback:async()=>{},release:()=>{},commit:async()=>assert.fail("commit"),
         query:async(sql,params)=>{
           calls.push(sql);

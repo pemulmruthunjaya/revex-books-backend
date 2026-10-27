@@ -72,7 +72,7 @@ const recordVendorPayment = async (body, user) => {
   try {
     await connection.beginTransaction();
     const financialYear = await requireFinancialYearForPosting(companyId, body.payment_date, connection);
-    await ensureVendorPaymentSchema(connection);
+    await require("./paymentTransactionReadiness").assertPaymentTransaction(connection, "vendor");
     const [duplicate] = await connection.query(
       `SELECT id,journal_entry_id FROM vendor_payments
        WHERE company_id=? AND idempotency_key=? LIMIT 1`,

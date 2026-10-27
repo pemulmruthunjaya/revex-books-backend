@@ -95,7 +95,8 @@ const schemaMetadata = () => {
     .map(TABLE_NAME => ({ TABLE_NAME, ENGINE: "InnoDB", TABLE_TYPE: "BASE TABLE" }));
   const cs = Object.entries(readiness.columns).flatMap(([TABLE_NAME, fields]) => Object.entries(fields).map(([COLUMN_NAME, [COLUMN_TYPE, IS_NULLABLE]]) => ({ TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE })));
   const ks = Object.entries(readiness.foreignKeys).flatMap(([CONSTRAINT_NAME, [TABLE_NAME, fields, REFERENCED_TABLE_NAME, refs]]) => fields.split(",").map((COLUMN_NAME, index) => ({ TABLE_NAME, CONSTRAINT_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME: refs.split(",")[index], ORDINAL_POSITION: index + 1 })));
-  const rs = Object.keys(readiness.foreignKeys).map(CONSTRAINT_NAME => ({ CONSTRAINT_NAME, DELETE_RULE: "RESTRICT", UPDATE_RULE: "RESTRICT" }));
+  ks.forEach(r=>r.REFERENCED_TABLE_SCHEMA="synthetic");
+  const rs = Object.entries(readiness.foreignKeys).map(([CONSTRAINT_NAME,[TABLE_NAME,,REFERENCED_TABLE_NAME]]) => ({ TABLE_NAME,CONSTRAINT_NAME,UNIQUE_CONSTRAINT_SCHEMA:"synthetic",REFERENCED_TABLE_NAME,DELETE_RULE: "RESTRICT", UPDATE_RULE: "RESTRICT" }));
   const ix = Object.entries(readiness.indexes).flatMap(([INDEX_NAME, [TABLE_NAME, fields]]) => fields.split(",").map((COLUMN_NAME, index) => ({ INDEX_NAME, TABLE_NAME, COLUMN_NAME, NON_UNIQUE: 0, SEQ_IN_INDEX: index + 1 })));
   Object.entries(readiness.foreignKeys).forEach(([, [, , TABLE_NAME, refs]], index) => {
     const INDEX_NAME = `test_fk_target_${index}`;
@@ -112,6 +113,7 @@ const schemaMetadata = () => {
 test("readiness accepts exact annual contracts and rejects incompatible columns, keys, checks, and triggers", async () => {
   const metadata = schemaMetadata();
   const executor = async () => ({ async query(sql) {
+    if(sql.includes("AS annual_schema"))return [[{annual_schema:"synthetic",foreign_key_checks:1}]];
     if (sql.includes("information_schema.TABLES")) return [metadata.tables];
     if (sql.includes("information_schema.COLUMNS")) return [metadata.cs];
     if (sql.includes("information_schema.KEY_COLUMN_USAGE")) return [metadata.ks];
@@ -138,6 +140,25 @@ test("annual migration establishes additive provenance, fixed-point constraints,
   assert.match(sql, /REFERENCES invoices\(id,company_id,financial_year_id\)/);
   assert.match(sql, /REFERENCES bills\(id,company_id,financial_year_id\)/);
 });
+
+for (const fault of ["referenced schema","rule schema","ambiguous rule","prefix target","extra target column","unenforced check"]) {
+  test("annual readiness rejects "+fault,async()=>{
+    const metadata=schemaMetadata();
+    if(fault==="referenced schema")metadata.ks[0].REFERENCED_TABLE_SCHEMA="other";
+    if(fault==="rule schema")metadata.rs[0].UNIQUE_CONSTRAINT_SCHEMA="other";
+    if(fault==="ambiguous rule")metadata.rs.push({...metadata.rs[0]});
+    if(fault==="prefix target")metadata.ix.forEach(r=>r.SUB_PART=1);
+    if(fault==="extra target column")metadata.ix.push(...metadata.ix.filter(r=>r.SEQ_IN_INDEX===1).map(r=>({...r,SEQ_IN_INDEX:99,COLUMN_NAME:"extra"})));
+    if(fault==="unenforced check")metadata.ch[0].ENFORCED="NO";
+    const cx={async query(sql){
+      if(sql.includes("AS annual_schema"))return [[{annual_schema:"synthetic",foreign_key_checks:1}]];
+      const names={TABLES:"tables",COLUMNS:"cs",KEY_COLUMN_USAGE:"ks",REFERENTIAL_CONSTRAINTS:"rs",STATISTICS:"ix",TRIGGERS:"ts",TABLE_CONSTRAINTS:"ch",CHECK_CONSTRAINTS:"clauses"};
+      for(const [table,key]of Object.entries(names))if(sql.includes("information_schema."+table+" "))return [metadata[key]];
+      throw Error("unexpected query");
+    }};
+    assert.equal((await readiness.inspectAnnualSchema(cx)).ready,false);
+  });
+}
 
 const previewInput = (destinationStatus = "OPEN") => ({
   source: { id: 10, status: "RECONCILIATION", start_date: "2026-04-01", end_date: "2027-03-31" },
