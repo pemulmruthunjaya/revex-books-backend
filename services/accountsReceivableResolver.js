@@ -7,7 +7,7 @@ const id = value => {
   if (!/^[1-9]\d*$/.test(text) || BigInt(text) > 18446744073709551615n) fail("AR_ROLE_SCOPE_INVALID");
   return text;
 };
-async function resolveAccountsReceivable(connection, company, financialYear) {
+async function resolveAccountsReceivable(connection, company, financialYear, { locking = true } = {}) {
   const companyId = id(company), fyId = id(financialYear);
   let rows;
   try {
@@ -25,7 +25,7 @@ async function resolveAccountsReceivable(connection, company, financialYear) {
       LEFT JOIN financial_years sf ON sf.id=r.effective_from_financial_year_id
       LEFT JOIN financial_years tf ON tf.id=r.effective_to_financial_year_id
       LEFT JOIN accounts a ON a.id=r.account_id
-      WHERE f.company_id=? AND f.id=? ORDER BY r.id FOR SHARE`, [companyId, fyId]);
+      WHERE f.company_id=? AND f.id=? ORDER BY r.id${locking ? " FOR SHARE" : ""}`, [companyId, fyId]);
   } catch { fail("AR_ROLE_SCHEMA_NOT_READY"); }
   const date = value => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
   if (!Array.isArray(rows) || !rows.length) fail("AR_ROLE_SCOPE_INVALID");

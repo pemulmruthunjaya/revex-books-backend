@@ -1,56 +1,14 @@
-const assert = require("node:assert/strict");
-const accountingSummary = require("../controllers/accountingSummary");
-const db = require("../db/connection");
-const originalQuery = db.query;
-db.query = async sql => {
-  if (sql.includes("FROM iv_operations")) return [[]]; // explicit legacy basis
-  throw new Error("Unexpected database call in isolated report fixture");
-};
-
-const originalSummary = accountingSummary.getAccountingSummary;
-accountingSummary.getAccountingSummary = async () => ({
-  cash: 0, receivables: 0, gstInput: 0, vendorCredits: 0,
-  payables: 0, customerCredits: 0, gstOutput: 0, salaryPayable: 0,
-  sales: 0, purchases: 0, payrollExpense: 0, profit: 0,
-  openingBalances: [
-    { id: 1, account_code: "1001", account_name: "Bank", account_type: "ASSET", debit: 100, credit: 0 },
-    { id: 2, account_code: "2100", account_name: "Accounts Payable", account_type: "LIABILITY", debit: 0, credit: 40 },
-    { id: 3, account_code: "SYS-OBE-4", account_name: "Opening Balance Equity", account_type: "EQUITY", debit: 40, credit: 100 },
-  ],
+const test=require('node:test'),assert=require('node:assert/strict');
+const r=require('../services/authoritativeAccountingReportService');
+test('annual opening journal contributes once, never adds mutable account opening again',()=>{
+ const fy={id:15,company_id:4,code:'CURRENT',start_date:'2026-04-01',end_date:'2027-03-31'};
+ const s=r.scope(4,{financial_year_id:15},[fy]);
+ const accounts=[{id:1,company_id:4,account_name:'Bank',account_type:'ASSET',opening_balance:'100.00'},
+ {id:2,company_id:4,account_name:'AP',account_type:'LIABILITY',opening_balance:'40.00'},
+ {id:3,company_id:4,account_name:'Opening Equity',account_type:'EQUITY',opening_balance:'60.00'}];
+ const headers=[{id:1,company_id:4,financial_year_id:15,date:'2026-04-01',status:1,source_type:'annual_fy_opening',total_debit:'100.00',total_credit:'100.00'}];
+ const details=[[1,'100.00','0.00'],[2,'0.00','40.00'],[3,'0.00','60.00']].map(([account_id,debit,credit],i)=>({id:i+1,journal_entry_id:1,account_id,account_company_id:4,debit,credit}));
+ const lines=r.validateLedger(s,accounts,headers,details);
+ assert.deepEqual(r.render('trial-balance',s,accounts,lines).totals,{debit:'100.00',credit:'100.00',difference:'0.00'});
+ const bs=r.render('balance-sheet',s,accounts,lines);assert.equal(bs.totals.totalAssets,'100.00');assert.equal(bs.totals.totalEquity,'60.00');
 });
-
-delete require.cache[require.resolve("../controllers/trialBalanceController")];
-delete require.cache[require.resolve("../controllers/balanceSheetController")];
-const { getTrialBalance } = require("../controllers/trialBalanceController");
-const { getBalanceSheet } = require("../controllers/balanceSheetController");
-
-const capture = () => {
-  let result;
-  return {
-    res: { status(code) { return { json(body) { result = { code, body }; } }; } },
-    read: () => result,
-  };
-};
-
-const run = async () => {
-  const trial = capture();
-  await getTrialBalance({ user: { company_id: 4 }, query: {} }, trial.res);
-  assert.equal(trial.read().code, 200);
-  assert.equal(trial.read().body.totals.debit, 140);
-  assert.equal(trial.read().body.totals.credit, 140);
-  assert.equal(trial.read().body.totals.difference, 0);
-
-  const balance = capture();
-  await getBalanceSheet({ user: { company_id: 4 }, query: {} }, balance.res);
-  assert.equal(balance.read().code, 200);
-  assert.equal(balance.read().body.totals.totalAssets, 100);
-  assert.equal(balance.read().body.totals.totalLiabilities, 40);
-  assert.equal(balance.read().body.totals.totalEquity, 60);
-  assert.equal(balance.read().body.totals.totalLiabilitiesAndEquity, 100);
-
-  console.log("Trial Balance and Balance Sheet opening-event tests passed");
-};
-
-run()
-  .catch((error) => { console.error(error); process.exitCode = 1; })
-  .finally(() => { accountingSummary.getAccountingSummary = originalSummary; db.query = originalQuery; });

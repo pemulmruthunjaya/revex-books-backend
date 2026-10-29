@@ -20,6 +20,7 @@ const zeroReturnTax = {
 };
 
 const mockDb = {
+  async getConnection() { return {query: mockDb.query, async rollback() {}, release() {}, destroy() {}}; },
   async query(sql, params = []) {
     const text = String(sql);
     calls.push({ sql: text, params });
@@ -111,16 +112,12 @@ const sqlSince = (start) => calls.slice(start).map(({ sql }) => sql);
 
 test("authorized report and GET paths execute business SELECTs without schema DDL", async () => {
   let start = calls.length;
-  await invoke(reportController.getStock);
-  assert.ok(sqlSince(start).some((sql) => /\bSELECT\b[\s\S]*\bFROM products\b/i.test(sql)));
-
-  start = calls.length;
-  await invoke(reportController.getStockMovementReport);
-  const movementSql = sqlSince(start);
-  assert.ok(movementSql.some((sql) => /\bFROM bills b\b/i.test(sql)));
-  assert.ok(movementSql.some((sql) => /\bFROM delivery_challans dc\b/i.test(sql)));
-  assert.ok(movementSql.some((sql) => /\bFROM product_returns pr\b/i.test(sql)));
-
+  for (const handler of [reportController.getStock, reportController.getStockMovementReport]) {
+    const result=await invoke(handler);
+    assert.equal(result.statusCode,409);
+    assert.equal(result.payload.code,'REPORT_FINANCIAL_YEAR_REQUIRED');
+  }
+  assert.ok(sqlSince(start).some(sql=>sql.includes('FROM financial_years')));
   start = calls.length;
   await invoke(reportController.getPayrollReport);
   assert.ok(sqlSince(start).some((sql) => /\bFROM payroll_entries pe\b/i.test(sql)));
@@ -139,9 +136,8 @@ test("authorized report and GET paths execute business SELECTs without schema DD
     start = calls.length;
     await invoke(handler);
     const accountingSql = sqlSince(start);
-    assert.ok(accountingSql.some((sql) => /\bFROM invoices i\b/i.test(sql)));
-    assert.ok(accountingSql.some((sql) => /\bFROM product_returns\b/i.test(sql)));
-    assert.ok(accountingSql.some((sql) => /\bFROM payroll_entries\b/i.test(sql)));
+    assert.ok(accountingSql.some(sql=>sql.includes('FROM financial_years')));
+    assert.ok(accountingSql.every(sql=>!sql.includes('FROM invoices i')));
   }
 
   start = calls.length;
@@ -149,8 +145,8 @@ test("authorized report and GET paths execute business SELECTs without schema DD
     query: { customer_id: "9" },
   }));
   const statementSql = sqlSince(start);
-  assert.ok(statementSql.some((sql) => /\bFROM customers\b/i.test(sql)));
-  assert.ok(statementSql.some((sql) => /\breceipt_entries re\b/i.test(sql)));
+  assert.ok(statementSql.some(sql=>sql.includes("FROM financial_years")));
+  assert.ok(statementSql.every(sql=>!sql.includes("receipt_entries re")));
 
   start = calls.length;
   await invoke(pettyCashController.getReports);

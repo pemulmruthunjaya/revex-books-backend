@@ -41,29 +41,7 @@ function render(kind, accounts, lines, filters) {
   if (assets !== liabilities + equity) m.fail("IV_GL_REPORT_UNBALANCED");
   return { ...base, assets: group("ASSET"), liabilities: group("LIABILITY"), equity: group("EQUITY"), currentYearProfit: number(profit), totals: { totalAssets: number(assets), totalLiabilities: number(liabilities), totalEquity: number(equity), totalLiabilitiesAndEquity: number(liabilities + equity) } };
 }
-async function maybeReport(pool, company, filters, kind) {
-  // The preliminary read only selects the basis. Repeat it in the dedicated
-  // snapshot before returning any journal-derived result.
-  let cx;
-  try {
-    if (!await gl.cutover(pool, company)) return null;
-    cx = await pool.getConnection();
-    await cx.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
-    await cx.query("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY");
-    const start = await gl.cutover(cx, company);
-    const [years] = await cx.query("SELECT id,DATE_FORMAT(start_date,'%Y-%m-%d') start_date,DATE_FORMAT(end_date,'%Y-%m-%d') end_date FROM financial_years WHERE company_id=?", [company]);
-    const selected = range(start, filters, years), proof = await gl.inspect(cx, company, selected.to);
-    if (proof.blockers.some(code => code !== "IV_GL_PROVISIONAL_GRNI_UNRESOLVED")) m.fail("IV_GL_REPORT_RECONCILIATION_REQUIRED");
-    const [accounts] = await cx.query("SELECT id,account_code,account_name,account_type FROM accounts WHERE company_id=? ORDER BY id", [company]);
-    const [lines] = await cx.query("SELECT d.account_id,CAST(d.debit AS CHAR) debit,CAST(d.credit AS CHAR) credit,DATE_FORMAT(j.journal_date,'%Y-%m-%d') date,j.source_type FROM journal_entry_details d JOIN journal_entries j ON j.id=d.journal_entry_id WHERE j.company_id=? AND j.financial_year_id=? AND j.journal_date<=? ORDER BY j.id,d.id", [company, selected.year.id, selected.to]);
-    return { ...render(kind, accounts, lines.map(line => ({ ...line, signed_minor: (m.money(line.debit) - m.money(line.credit)).toString() })), filters), provisional_costs: proof.blockers.length > 0, reconciliation_fingerprint: proof.fingerprint };
-  } catch (error) {
-    m.fail(error.code?.startsWith("IV_") ? error.code : "IV_GL_REPORT_NOT_READY");
-  } finally {
-    if (cx) {
-      try { await cx.rollback(); } catch { m.fail("IV_GL_READ_SNAPSHOT_FAILED"); }
-      finally { cx.release(); }
-    }
-  }
+async function maybeReport(pool,company,filters,kind) {
+  return require("./authoritativeAccountingReportService").report(pool,company,filters,kind);
 }
 module.exports = { range, render, maybeReport };
