@@ -148,6 +148,7 @@ async function report(pool,company,filters,kind){
   }
   const payable=-lines.filter(l=>same(l.account_id,proof.account_roles.ACCOUNTS_PAYABLE)).reduce((n,l)=>n+l.signed_minor,0n);
   if(vendorTotal!==payable)fail("REPORT_VENDOR_CONTROL_MISMATCH");
+  if(kind==="cash-book"||kind==="bank-book")return await require("./authoritativeCashBankBook").book(cx,data,kind==="cash-book"?"CASH":"BANK");
   if(kind==="ledger"){
    const matching=accounts.filter(a=>same(a.id,ident(filters.account_id)));
    if(matching.length!==1)fail("REPORT_ACCOUNT_NOT_FOUND");

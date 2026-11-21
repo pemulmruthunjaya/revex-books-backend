@@ -48,11 +48,9 @@ grn-register,grn-bill-reconciliation,unbilled-grns}` routes use
 purchaseReportController and purchaseReportService operational document queries.
 They are not alternate Trial Balance, P&L, Balance Sheet or inventory valuation.
 Low-stock is a current operational threshold list, not historical valuation.
-The separately registered `/api/cash-book/` and `/api/bank-book/` routes still
-call cashBookController/bankBookController directly. Their account discovery
-and document/journal queries are legacy and do not pass through this bridge.
-They are outside the six approved report corrections; do not represent those
-endpoints as validated FY-authoritative reports based on this change.
+The `/api/cash-book/` and `/api/bank-book/` routes now delegate to this same
+read-only snapshot. See authoritative-cash-bank-books.md for their effective
+CASH/BANK role coverage, source reconciliation and response corrections.
 
 ## Request and response contract
 

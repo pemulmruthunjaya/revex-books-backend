@@ -76,9 +76,9 @@ test("guarded authoritative FY reports on real MySQL", {skip:process.env.PAYMENT
       await cx.query("INSERT INTO companies(id,name) VALUES(9,'Synthetic Report Proof'),(10,'Synthetic Other Tenant')");
       await cx.query("INSERT INTO users(id,name,password,company_id,role) VALUES(19,'Synthetic Owner','UNUSABLE',9,'owner'),(20,'Synthetic Preparer','UNUSABLE',9,'staff')");
       await cx.query("INSERT INTO financial_years(id,company_id,code,start_date,end_date,status,created_by) VALUES(15,9,'SYN-FY','2026-04-01','2027-03-31','OPEN',19)");
-      const accounts=[[1,'1000','Bank','ASSET'],[2,'1100','Inventory','ASSET'],[3,'1300','AR','ASSET'],[4,'1200','Input tax','ASSET'],[5,'2000','AP','LIABILITY'],[6,'2100','GRNI','LIABILITY'],[7,'2200','GST Payable','LIABILITY'],[8,'3000','Capital','EQUITY'],[9,'4000','Sales Revenue','INCOME'],[10,'5100','COGS','EXPENSE'],[11,'3100','Retained earnings','EQUITY']];
+      const accounts=[[1,'1000','Bank','ASSET'],[2,'1100','Inventory','ASSET'],[3,'1300','AR','ASSET'],[4,'1200','Input tax','ASSET'],[5,'2000','AP','LIABILITY'],[6,'2100','GRNI','LIABILITY'],[7,'2200','GST Payable','LIABILITY'],[8,'3000','Capital','EQUITY'],[9,'4000','Sales Revenue','INCOME'],[10,'5100','COGS','EXPENSE'],[11,'3100','Retained earnings','EQUITY'],[12,'1010','Synthetic Cash','ASSET']];
       for(const a of accounts)await cx.query('INSERT INTO accounts(id,account_code,account_name,account_type,company_id) VALUES(?,?,?,?,9)',a);
-      await cx.query("INSERT INTO system_account_role_assignments(company_id,role,account_id,effective_from_financial_year_id,created_by) VALUES(9,'ACCOUNTS_RECEIVABLE',3,15,19),(9,'ACCOUNTS_PAYABLE',5,15,19),(9,'BANK',1,15,19)");
+      await cx.query("INSERT INTO system_account_role_assignments(company_id,role,account_id,effective_from_financial_year_id,created_by) VALUES(9,'ACCOUNTS_RECEIVABLE',3,15,19),(9,'ACCOUNTS_PAYABLE',5,15,19),(9,'BANK',1,15,19),(9,'CASH',12,15,19)");
       await cx.query("INSERT INTO customers(id,company_id,name) VALUES(1,9,'Duplicate synthetic name'),(2,9,'Duplicate synthetic name'),(3,10,'Duplicate synthetic name')");
       await cx.query("INSERT INTO vendors(id,company_id,name) VALUES(1,9,'Synthetic Vendor')");
       await cx.query("INSERT INTO products(id,name,sellingPrice,stock,company_id,purchase_price) VALUES(1,'Synthetic Product',999,0,9,777)");
@@ -141,6 +141,19 @@ test("guarded authoritative FY reports on real MySQL", {skip:process.env.PAYMENT
       assert.equal((await report('stock-movement')).summary.current_stock,'12.000000');
       assert.deepEqual(await report('trial-balance'),tb);assert.deepEqual(await fingerprint(),before);assert.ok(capture.length>100);
     });
+    await run('cash and bank books: transfer, subranges, role separation and unchanged tenants',async()=>{
+      const before=await fingerprint();
+      const [h]=await cx.query("INSERT INTO journal_entries(journal_no,journal_date,total_debit,total_credit,company_id,financial_year_id,source_type) VALUES('SYN-TRANSFER','2026-10-24',300,300,9,15,'manual')");
+      await cx.query('INSERT INTO journal_entry_details(journal_entry_id,account_id,debit,credit) VALUES(?,12,300,0),(?,1,0,300)',[h.insertId,h.insertId]);
+      const after=await fingerprint();for(const table of Object.keys(before))if(!['journal_entries','journal_entry_details'].includes(table))assert.equal(after[table],before[table]);
+      const bank=await report('bank-book'),cash=await report('cash-book');
+      assert.deepEqual(bank.summary,{opening_balance:'0.00',total_receipts:'3180.00',total_payments:'1480.00',closing_balance:'1700.00'});
+      assert.equal(cash.summary.closing_balance,'300.00');assert.equal(bank.accounts[0].id,1);assert.equal(cash.accounts[0].id,12);
+      assert.deepEqual((await report('bank-book',{from_date:'2026-10-23'})).summary,{opening_balance:'820.00',total_receipts:'1180.00',total_payments:'300.00',closing_balance:'1700.00'});
+      assert.equal((await report('bank-book',{from_date:'2026-10-24'})).summary.opening_balance,'2000.00');
+      assert.equal((await report('bank-book',{to_date:'2026-10-23'})).summary.closing_balance,'2000.00');
+      assert.deepEqual(await fingerprint(),after);
+    });
     await run('mutable price divergence cannot affect immutable inventory valuation',async()=>{
       const before=await report('inventory');await cx.query('UPDATE products SET purchase_price=888,sellingPrice=9999 WHERE id=1 AND company_id=9');assert.deepEqual(await report('inventory'),before);
     });
@@ -153,7 +166,7 @@ test("guarded authoritative FY reports on real MySQL", {skip:process.env.PAYMENT
       await cx.query("INSERT INTO user_company_memberships(user_id,company_id,membership_role,is_active,is_default) VALUES(19,9,'owner',1,1)");
       await cx.query("INSERT INTO financial_year_close_runs(id,company_id,source_financial_year_id,destination_financial_year_id,generation_uuid,algorithm_version,started_by) VALUES(1,9,15,16,'11111111-1111-4111-8111-111111111111','SYNTHETIC-REPORT-PROOF',19)");
       const create=async(fy,date,type,legs)=>{const total=legs.reduce((n,l)=>n+l[1],0);const [h]=await cx.query('INSERT INTO journal_entries(journal_no,journal_date,company_id,financial_year_id,source_type,source_id,total_debit,total_credit) VALUES(?,?,9,?,?,1,?,?)',['SYN-'+type,date,fy,type,total,total]);const ids={};for(const [account,dr,cr]of legs){const [d]=await cx.query('INSERT INTO journal_entry_details(journal_entry_id,account_id,debit,credit) VALUES(?,?,?,?)',[h.insertId,account,dr,cr]);ids[account]=d.insertId;}return {id:h.insertId,ids};};
-      const closing=[[9,2000,0],[10,0,1200],[11,0,800]],opening=[[1,2000,0],[2,1800,0],[3,1180,0],[4,540,0],[5,0,2360],[7,0,360],[8,0,2000],[11,0,800]];
+      const closing=[[9,2000,0],[10,0,1200],[11,0,800]],opening=[[1,1700,0],[12,300,0],[2,1800,0],[3,1180,0],[4,540,0],[5,0,2360],[7,0,360],[8,0,2000],[11,0,800]];
       const close=await create(15,'2027-03-31','annual_fy_close',closing),open=await create(16,'2027-04-01','annual_fy_opening',opening);
       for(const id of [...new Set([...opening,...closing].map(l=>l[0]))]){
         const c=closing.find(l=>l[0]===id)||[id,0,0],o=opening.find(l=>l[0]===id)||[id,0,0],[[account]]=await cx.query('SELECT account_type FROM accounts WHERE id=?',[id]);
@@ -169,6 +182,11 @@ test("guarded authoritative FY reports on real MySQL", {skip:process.env.PAYMENT
       const receipt=require('../services/receiptEntryService');await receipt.createReceipt(body,{company_id:9,user_id:19});const before=await fingerprint();assert.equal((await receipt.createReceipt(body,{company_id:9,user_id:19})).duplicate,true);assert.deepEqual(await fingerprint(),before);
       assert.equal((await report('customer-statement',{...next,customer_id:1})).summary.closing_balance,'1000.00');assert.equal((await report('vendor-statement',{...next,vendor_id:1})).closing_balance,'2360.00');
       assert.equal((await report('profit-loss',{to_date:'2027-03-31'})).summary.net_profit,'800.00');
+      assert.equal((await report('bank-book',next)).summary.closing_balance,'1880.00');
+      assert.equal((await report('cash-book',next)).summary.closing_balance,'300.00');
+      const [[payment]]=await cx.query("SELECT id FROM receipt_entries WHERE company_id=9 AND idempotency_key=?",[body.idempotency_key]);
+      await tx(c=>a.reverseSettlement(c,{party_type:'CUSTOMER',payment_id:payment.id,reversal_date:'2027-04-02',reason:'Synthetic reversal',confirmation:'REVERSE',idempotency_key:'33333333-3333-4333-8333-333333333333'},{company_id:9,user_id:19}));
+      const reversed=await fingerprint();assert.equal((await report('bank-book',next)).summary.closing_balance,'1700.00');assert.equal((await report('cash-book',next)).summary.closing_balance,'300.00');assert.deepEqual(await fingerprint(),reversed);
     });
     await run('unlinked expense fails closed without report mutation',async()=>{
       await cx.query("INSERT INTO expenses(company_id,expense_date,amount,category,title) VALUES(9,'2026-10-24',1,'Synthetic','Synthetic expense')");const before=await fingerprint();await assert.rejects(report('profit-loss'),{code:'REPORT_GL_RECONCILIATION_REQUIRED'});assert.deepEqual(await fingerprint(),before);
