@@ -1,209 +1,19 @@
 const db = require("../db/connection");
-const { requireFinancialYearForPosting, requireFinancialYearForMutation, rejectClientFinancialYear } = require("../services/financialYearService");
+const { requireFinancialYearForMutation } = require("../services/financialYearService");
+const { createManualJournal } = require("../services/manualJournalService");
 
-/**
- * GENERATE JOURNAL NUMBER
- */
-const generateJournalNumber = async (company_id, executor = db) => {
-
-    try {
-
-        const [rows] = await executor.execute(`
-            SELECT id
-            FROM journal_entries
-            WHERE company_id = ?
-            ORDER BY id DESC
-            LIMIT 1
-        `, [company_id]);
-
-        let nextId = 1;
-
-        if (rows.length > 0) {
-            nextId = rows[0].id + 1;
-        }
-
-        return "JRN-" + String(nextId).padStart(5, "0");
-
-    } catch (error) {
-
-        console.log("GENERATE JOURNAL ERROR:", error);
-
-        throw error;
-
-    }
-
-};
-
-
-
-/**
- * CREATE JOURNAL ENTRY
- */
 exports.createJournalEntry = async (req, res) => {
-
-    let connection;
-    let transactionStarted = false;
-
     try {
-        rejectClientFinancialYear(req.body);
-
-        const {
-            journal_date,
-            narration,
-            entries
-        } = req.body;
-
-        const company_id = req.user.company_id;
-
-        /**
-         * VALIDATION
-         */
-        if (!journal_date) {
-
-            return res.status(400).json({
-                success: false,
-                message: "Journal date is required"
-            });
-
-        }
-
-        if (!entries || entries.length < 2) {
-
-            return res.status(400).json({
-                success: false,
-                message: "Minimum 2 journal rows required"
-            });
-
-        }
-
-        /**
-         * CALCULATE TOTALS
-         */
-        let totalDebit = 0;
-        let totalCredit = 0;
-
-        entries.forEach((item) => {
-
-            totalDebit += Number(item.debit || 0);
-            totalCredit += Number(item.credit || 0);
-
-        });
-
-        /**
-         * DOUBLE ENTRY VALIDATION
-         */
-        if (totalDebit !== totalCredit) {
-
-            return res.status(400).json({
-                success: false,
-                message: "Debit and Credit must be equal"
-            });
-
-        }
-
-        /**
-         * GENERATE JOURNAL NUMBER
-         */
-        connection = await db.getConnection();
-        await connection.beginTransaction();
-        transactionStarted = true;
-
-        const journalNo = await generateJournalNumber(company_id, connection);
-        const financialYear = await requireFinancialYearForPosting(company_id, journal_date, connection);
-
-        /**
-         * INSERT MASTER ENTRY
-         */
-        const [journalResult] = await connection.execute(
-            `
-            INSERT INTO journal_entries (
-                journal_no,
-                journal_date,
-                narration,
-                total_debit,
-                total_credit,
-                company_id,
-                financial_year_id
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            `,
-            [
-                journalNo,
-                journal_date,
-                narration,
-                totalDebit,
-                totalCredit,
-                company_id,
-                financialYear.id
-            ]
-        );
-
-        const journalId = journalResult.insertId;
-
-        /**
-         * INSERT DETAILS
-         */
-        for (const item of entries) {
-
-            await connection.execute(
-                `
-                INSERT INTO journal_entry_details (
-                    journal_entry_id,
-                    account_id,
-                    debit,
-                    credit,
-                    description
-                )
-                VALUES (?, ?, ?, ?, ?)
-                `,
-                [
-                    journalId,
-                    item.account_id,
-                    item.debit || 0,
-                    item.credit || 0,
-                    item.description || null
-                ]
-            );
-
-        }
-
-        /**
-         * SUCCESS RESPONSE
-         */
-        await connection.commit();
-        transactionStarted = false;
-
-        res.status(201).json({
-            success: true,
-            message: "Journal entry created successfully",
-            journal_id: journalId,
-            journal_no: journalNo
-        });
-
+        const result = await createManualJournal(req.body, req.user, req.headers?.["idempotency-key"]);
+        res.locals = res.locals || {};
+        res.locals.manualJournalReplay = result.duplicate;
+        return res.status(result.duplicate ? 200 : 201).json(result);
     } catch (error) {
-
-        if (transactionStarted) {
-            try { await connection.rollback(); } catch { /* preserve original error */ }
-        }
-
-        console.log("CREATE JOURNAL ERROR:", error);
-
-        res.status(error.status || 500).json({
-            success: false,
-            message: error.status ? error.message : "An unexpected error occurred",
-            code: error.status && error.code ? error.code : "INTERNAL_SERVER_ERROR",
-            request_id: req.requestId || null
-        });
-
-    } finally {
-        if (connection && typeof connection.release === "function") connection.release();
+        const status = Number.isInteger(error.status) && error.status >= 400 && error.status < 600 ? error.status : 500;
+        const code = status === 500 ? "MANUAL_JOURNAL_FAILED" : error.code;
+        return res.status(status).json({ success: false, code, message: code });
     }
-
 };
-
-
-
-
 /**
  * GET ALL JOURNAL ENTRIES
  */
@@ -416,7 +226,9 @@ exports.deleteJournalEntry = async (req, res) => {
 
         if (connection) await connection.rollback();
 
-        console.log("DELETE JOURNAL ERROR:", error);
+        if (error.errno === 1644 && error.sqlMessage === "MANUAL_JOURNAL_PROVENANCE_IMMUTABLE") {
+            return res.status(409).json({ success: false, code: "MANUAL_JOURNAL_PROVENANCE_IMMUTABLE", message: "Completed manual journals cannot be changed or deleted" });
+        }
 
         res.status(error.status || 500).json({
             success: false,

@@ -37,10 +37,10 @@ test("expense and manual journal writes use centralized posting and persisted-FY
   assert.match(expense, /financial_year_id\)[\s\S]*financialYear\.id/);
   assert.doesNotMatch(expenseRoutes, /router\.(?:put|patch)\(/);
 
-  assert.match(journal, /requireFinancialYearForPosting\(company_id, journal_date, connection\)/);
+  assert.match(read("services/manualJournalService.js"), /requireFinancialYearForPosting\(request.company_id, request.journal_date, cx\)/);
   assert.match(journal, /SELECT id,financial_year_id[\s\S]*company_id=\?[\s\S]*FOR UPDATE/);
   assert.match(journal, /requireFinancialYearForMutation\(company_id, journalRows\[0\]\.financial_year_id, connection\)/);
-  assert.match(journal, /financial_year_id[\s\S]*financialYear\.id/);
+  assert.match(read("services/manualJournalService.js"), /financial_year_id[\s\S]*fy\.id/);
   assert.doesNotMatch(journalRoutes, /router\.(?:put|patch)\(/);
 });
 

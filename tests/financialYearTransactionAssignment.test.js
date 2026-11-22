@@ -55,7 +55,9 @@ test("approved write paths store only server-resolved financial years", () => {
     "controllers/quotationController.js": ["financial_year_id", "requireFinancialYearForPosting", "rejectClientFinancialYear", "postSalesInvoiceJournal"],
     "services/vendorPaymentService.js": ["financial_year_id", "requireFinancialYearForPosting", "requireFinancialYearForMutation", "rejectClientFinancialYear"],
     "controllers/expenseController.js": ["financial_year_id", "requireFinancialYearForPosting", "requireFinancialYearForMutation", "rejectClientFinancialYear"],
-    "controllers/journalEntryController.js": ["financial_year_id", "requireFinancialYearForPosting", "requireFinancialYearForMutation", "rejectClientFinancialYear"],
+    "controllers/journalEntryController.js": ["financial_year_id", "requireFinancialYearForMutation", "createManualJournal"],
+    "services/manualJournalService.js": ["financial_year_id", "requireFinancialYearForPosting"],
+    "services/manualJournalRequest.js": ["CLIENT_FINANCIAL_YEAR_NOT_ALLOWED"],
     "services/recurringInvoiceService.js": ["createInvoiceRecord"],
   };
   for (const [file, needles] of Object.entries(expectations)) {
