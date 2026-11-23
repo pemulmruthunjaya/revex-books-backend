@@ -42,7 +42,7 @@ test("valid GRN bill preserves inherited vendor, FY, item linkage and no duplica
     await require("../controllers/billController").createBillFromGrn(request,res);
     assert.equal(res.statusCode,201);
     const header=calls.find(x=>x.sql?.includes("INSERT INTO bills"));
-    assert.deepEqual(header.params,[7,"TEST","2026-08-12",null,"236.00",4,2026,21,31]);
+    assert.deepEqual(header.params,[7,"TEST","2026-08-12",null,"236.00","236.00",4,2026,21,31]);
     assert.match(header.sql,/0\)$/);
     assert.ok(!calls.some(x=>/UPDATE products|INSERT INTO inventory|INSERT INTO journal|INSERT INTO ledger/.test(x.sql||"")));
     assert.ok(calls.some(x=>x.event==="commit"));

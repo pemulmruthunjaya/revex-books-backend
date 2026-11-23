@@ -1,56 +1,17 @@
 const db = require("../db/connection");
 const { requireFinancialYearForPosting, rejectClientFinancialYear } = require("../services/financialYearService");
 
-let purchaseOrderTablesReady = false;
-
-const ensurePurchaseOrderTables = async () => {
-  if (purchaseOrderTablesReady) {
-    return;
+const ensurePurchaseOrderTables = async (executor = db) => {
+  const required = {
+    purchase_orders: ["id","company_id","vendor_id","po_number","po_date","expected_date","status","notes","subtotal","gst_amount","total_amount","created_by","branch_id"],
+    purchase_order_items: ["id","company_id","purchase_order_id","product_id","product_name","mrp","quantity","price","gst_percent","cgst","sgst","total"],
+  };
+  for (const [table, columns] of Object.entries(required)) {
+    const [engines] = await executor.query("SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?", [table]);
+    if (engines.length !== 1 || engines[0].ENGINE !== "InnoDB") throw Object.assign(new Error("Purchase order schema is not ready"), { code: "PURCHASE_ORDER_SCHEMA_NOT_READY", status: 503 });
+    await require("../services/schemaReadinessService").assertTableColumns({ executor, table, columns, code: "PURCHASE_ORDER_SCHEMA_NOT_READY" });
   }
-
-  await db.query(`
-    CREATE TABLE IF NOT EXISTS purchase_orders (
-      id INT AUTO_INCREMENT PRIMARY KEY,
-      company_id INT NOT NULL,
-      vendor_id INT NOT NULL,
-      po_number VARCHAR(100) NOT NULL,
-      po_date DATE NOT NULL,
-      expected_date DATE NULL,
-      status VARCHAR(30) NOT NULL DEFAULT 'Draft',
-      notes TEXT NULL,
-      subtotal DECIMAL(12,2) NOT NULL DEFAULT 0,
-      gst_amount DECIMAL(12,2) NOT NULL DEFAULT 0,
-      total_amount DECIMAL(12,2) NOT NULL DEFAULT 0,
-      created_by INT NULL,
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-      UNIQUE KEY uniq_po_company_number (company_id, po_number),
-      INDEX idx_po_company_vendor (company_id, vendor_id),
-      INDEX idx_po_company_status (company_id, status)
-    )
-  `);
-
-  await db.query(`
-    CREATE TABLE IF NOT EXISTS purchase_order_items (
-      id INT AUTO_INCREMENT PRIMARY KEY,
-      purchase_order_id INT NOT NULL,
-      product_id INT NOT NULL,
-      product_name VARCHAR(255) NOT NULL,
-      mrp DECIMAL(10,2) NOT NULL DEFAULT 0,
-      quantity DECIMAL(12,2) NOT NULL DEFAULT 0,
-      price DECIMAL(12,2) NOT NULL DEFAULT 0,
-      gst_percent DECIMAL(5,2) NOT NULL DEFAULT 0,
-      cgst DECIMAL(12,2) NOT NULL DEFAULT 0,
-      sgst DECIMAL(12,2) NOT NULL DEFAULT 0,
-      total DECIMAL(12,2) NOT NULL DEFAULT 0,
-      INDEX idx_po_items_order (purchase_order_id),
-      INDEX idx_po_items_product (product_id)
-    )
-  `);
-
-  purchaseOrderTablesReady = true;
 };
-
 const allowedStatuses = ["Draft", "Sent", "Approved", "Cancelled", "Closed", "Converted"];
 
 const generatePurchaseOrderNumber = async (connection, companyId) => {
@@ -191,6 +152,9 @@ exports.createPurchaseOrder = async (req, res) => {
     }
 
     await connection.beginTransaction();
+    await connection.query("SELECT * FROM purchase_orders LIMIT 0");
+    await connection.query("SELECT * FROM purchase_order_items LIMIT 0");
+    await ensurePurchaseOrderTables(connection);
 
     const [vendors] = await connection.query(
       "SELECT id FROM vendors WHERE id = ? AND company_id = ? LIMIT 1",

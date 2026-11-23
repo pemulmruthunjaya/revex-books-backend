@@ -439,13 +439,14 @@ exports.createBillFromGrn = async (req, res) => {
     const totalAmount = valuationMath.moneyDecimal(totalMinor);
     await inventoryValuation.preflightBill(connection, req, processed, bill_date);
     const [billResult] = await connection.query(
-      `INSERT INTO bills (vendor_id,bill_number,bill_date,due_date,total_amount,status,company_id,financial_year_id,source_purchase_order_id,source_grn_id,stock_posted)
-       VALUES (?,?,?,?,?,'Unpaid',?,?,?,?,0)`,
+      `INSERT INTO bills (vendor_id,bill_number,bill_date,due_date,total_amount,paid_amount,due_amount,status,company_id,financial_year_id,source_purchase_order_id,source_grn_id,stock_posted)
+       VALUES (?,?,?,?,?,0,?,'Unpaid',?,?,?,?,0)`,
       [
         vendor_id,
         bill_number,
         bill_date,
         due_date || null,
+        totalAmount,
         totalAmount,
         companyId,
         financialYear.id,
