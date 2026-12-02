@@ -19,13 +19,13 @@ payment state is inserted as a shortcut.
 
 | Date | Operation |
 |---|---|
-| 2026-10-17 | Approved zero opening/cutover; Bank/Owner Capital journal 2,000 |
-| 2026-10-18 | PO/GRN A: 10 × 100 |
-| 2026-10-19 | PO/GRN B: 10 × 200 |
-| 2026-10-20 | A billed as 5 + 5; B billed as 10; recoverable GST 18% |
-| 2026-10-21 | Vendor payment 1,180 against B's 2,360 bill |
-| 2026-10-22 | Credit invoice: 8 × 250 plus GST 360; COGS 1,200 |
-| 2026-10-23 | Customer receipt 1,180 |
+| 2025-10-17 | Approved zero opening/cutover; Bank/Owner Capital journal 2,000 |
+| 2025-10-18 | PO/GRN A: 10 × 100 |
+| 2025-10-19 | PO/GRN B: 10 × 200 |
+| 2025-10-20 | A billed as 5 + 5; B billed as 10; recoverable GST 18% |
+| 2025-10-21 | Vendor payment 1,180 against B's 2,360 bill |
+| 2025-10-22 | Credit invoice: 8 × 250 plus GST 360; COGS 1,200 |
+| 2025-10-23 | Customer receipt 1,180 |
 
 A's two bills retain one acquisition UUID and have distinct supplier-document
 tax components, each consumed once. No freight or discount is invented. B is
@@ -60,3 +60,5 @@ schema readiness without DDL and repeats it under transaction metadata locks;
 new GRN-backed bills initialize their unpaid due amount from the exact total.
 Neither correction rewrites historical data. Unrelated invoice drafts are
 preserved and excluded from the isolated commit candidate.
+
+The final lifecycle extension uses source FY 2025-26 and adjacent FY 2026-27; see [fy-close-workflow-proof.md](fy-close-workflow-proof.md).
