@@ -69,13 +69,22 @@ module.exports = async function closeWorkflow(c) {
   await run("destination opening reconciles and source locks without duplicating carry-forward", async () => {
     const bs=await report("balance-sheet");assert.equal(bs.totals.totalAssets,"5520.00");assert.equal(bs.totals.totalLiabilities,"2720.00");assert.equal(bs.totals.totalEquity,"2800.00");
     const expected={1:"2000.00",2:"1800.00",3:"1180.00",4:"540.00",5:"2360.00",6:"0.00",7:"360.00",8:"2000.00",9:"0.00",10:"0.00",11:"800.00",12:"0.00",13:"0.00"};
-    for(const [account_id,amount] of Object.entries(expected))assert.equal((await report("ledger",{account_id})).closing_balance,amount,account_id);
+    for(const [account_id,amount] of Object.entries(expected)) {
+      // This fixture's approved zero-opening/cutover is October 17; reports
+      // intentionally reject ranges preceding that authoritative boundary.
+      const source = await reporting.report(readonly,9,{financial_year_id:15,from_date:"2025-10-17",to_date:"2026-03-31",account_id},"ledger");
+      const opening = await report("ledger",{account_id,to_date:"2026-04-01"});
+      assert.equal(source.closing_balance,amount,`source closing account ${account_id}`);
+      assert.equal(opening.closing_balance,source.closing_balance,`adjacent opening account ${account_id}`);
+    }
     const inv=await report("inventory");assert.equal(inv.summary.total_stock,"12.000000");assert.equal(inv.summary.purchase_value,"1800.00");
     const [items]=await cx.query("SELECT party_type,CAST(SUM(original_amount) AS CHAR) amount,COUNT(*) n FROM subledger_opening_items WHERE company_id=9 AND financial_year_id=16 GROUP BY party_type ORDER BY party_type");
     assert.deepEqual(items.map(r=>[r.party_type,values.money(r.amount),values.count(r.n)]),[["CUSTOMER","1180.00","1"],["VENDOR","2360.00","3"]]);
     const body=request(finalized,102,"LOCK");locked=await service.lock(9,15,19,body);assert.equal(locked.financialYear.status,"LOCKED");
     const state=await snapshot();assert.equal((await service.lock(9,15,19,body)).replay,true);assert.deepEqual(await snapshot(),state);
-    await assertFailureUnchanged(()=>journal.createManualJournal({idempotency_key:key(103),journal_date:"2026-03-31",narration:"Rejected locked posting",entries:[{account_id:1,debit:"1",credit:"0"},{account_id:8,debit:"0",credit:"1"}]},owner),{code:"FINANCIAL_YEAR_LOCKED"});
+    await assertFailureUnchanged(()=>journal.createManualJournal({idempotency_key:key(103),journal_date:"2026-03-31",narration:"Rejected locked posting",entries:[{account_id:1,debit:"1",credit:"0"},{account_id:8,debit:"0",credit:"1"}]},owner),{code:"FINANCIAL_YEAR_LOCKED",status:409});
+    const [years]=await cx.query("SELECT status FROM financial_years WHERE company_id=9 ORDER BY start_date");
+    assert.deepEqual(years.map(y=>y.status),["LOCKED","OPEN"]);
   });
   await run("real carried AR/AP settlements leave locked source unchanged and Bank 820", async () => {
     const sourceEvidence=async()=>{

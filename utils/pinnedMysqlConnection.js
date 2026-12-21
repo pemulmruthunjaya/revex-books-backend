@@ -49,7 +49,7 @@ function pin(connection) {
 async function identity(cx, expected) {
   if (!expected || Object.keys(expected).sort().join(",") !== "database,host,hostname,port,serverPort,version" ||
       !/^[a-zA-Z0-9_.-]+$/.test(expected.host || "") || !/^[a-zA-Z0-9_.-]+$/.test(expected.hostname || "") ||
-      !/^[a-zA-Z0-9_]+$/.test(expected.database || "") || expected.version !== "9.7.2" || expected.serverPort !== 3306 ||
+      !/^[a-zA-Z0-9_]+$/.test(expected.database || "") || !["9.7.2", "9.7.4"].includes(expected.version) || expected.serverPort !== 3306 ||
       !Number.isInteger(expected.port) || expected.port < 1 || expected.port > 65535 || cx.host !== expected.host || cx.port !== expected.port) fail("PILOT_IDENTITY_MISMATCH");
   const [rows] = await cx.query("SELECT DATABASE() db,@@hostname hostname,@@version version,@@port port");
   if (rows.length !== 1 || rows[0].db !== expected.database || rows[0].hostname !== expected.hostname || rows[0].version !== expected.version || Number(rows[0].port) !== expected.serverPort) fail("PILOT_IDENTITY_MISMATCH");

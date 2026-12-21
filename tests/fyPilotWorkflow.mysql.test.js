@@ -22,19 +22,30 @@ function statements(text){
 }
 test("Company 9 equivalent real-service FY accounting workflow", {skip:process.env.PAYMENT_MYSQL_PROOF!=="DISPOSABLE_LOOPBACK_ONLY"},async t=>{
   const e=process.env;
+  const expectedVersion=e.FY_MYSQL_VERSION ?? "9.7.2";
   assert.equal(process.platform,"linux");assert.equal(process.execPath,"/usr/bin/node");
   assert.equal(e.DB_HOST,"127.0.0.1");assert.equal(e.DB_PORT,"3407");
   assert.match(e.DB_NAME||"",/^payment_proof_[a-f0-9]{32}$/);assert.match(e.DB_USER||"",/^payment_test_[a-f0-9]{16}$/);
   assert.match(e.DB_PASSWORD||"",/^[a-f0-9]{64}$/);
   const mysql=require("mysql2/promise"),config={host:e.DB_HOST,port:3407,database:e.DB_NAME,user:e.DB_USER,password:e.DB_PASSWORD,dateStrings:true,supportBigNumbers:true,bigNumberStrings:true};
   const cx=await mysql.createConnection(config);
-  const run=async(name,fn)=>{let passed=false;await t.test(name,async()=>{await fn();passed=true;});if(!passed)throw Error("PAYMENT_PROOF_PREREQUISITE_FAILED_STOP");};
+  assert.ok(!e.FY_WORKFLOW_SCOPE || e.FY_WORKFLOW_SCOPE === "LIFECYCLE_ONLY", "INVALID_FY_WORKFLOW_SCOPE");
+  const outsideLifecycle = new Set([
+    "real carried AR/AP settlements leave locked source unchanged and Bank 820",
+  ]);
+  const run=async(name,fn)=>{
+    if(e.FY_WORKFLOW_SCOPE === "LIFECYCLE_ONLY" && outsideLifecycle.has(name)) {
+      await t.test(name,{skip:"Outside lifecycle-only proof"},fn); return;
+    }
+    let passed=false;await t.test(name,async()=>{await fn();passed=true;});if(!passed)throw Error("PAYMENT_PROOF_PREREQUISITE_FAILED_STOP");
+  };
   const root=path.resolve(__dirname,"..");
   let pool,restore;
   try{
     await run("identity, exact privileges, empty database and frozen baseline",async()=>{
       const [[id]]=await cx.query("SELECT VERSION() version,@@port port,DATABASE() db,CURRENT_USER() actor");
-      assert.equal(id.version,"9.7.2");assert.equal(values.count(id.port),"3306");assert.equal(id.db,config.database);assert.equal(id.actor,config.user+"@%");
+      assert.ok(["9.7.2","9.7.4"].includes(expectedVersion));
+      assert.equal(id.version,expectedVersion);assert.equal(values.count(id.port),"3306");assert.equal(id.db,config.database);assert.equal(id.actor,config.user+"@%");
       const [grants]=await cx.query("SHOW GRANTS");let count=0;
       for(const row of grants){const g=Object.values(row)[0];if(/^GRANT USAGE ON \*\.\* TO/.test(g))continue;const m=/^GRANT (.+) ON `([^`]+)`\.\* TO/.exec(g);assert.ok(m&&!g.includes("GRANT OPTION"));assert.equal(m[2].replace(/\\_/g,"_"),config.database);assert.deepEqual(m[1].split(", ").sort(),[...PRIVILEGES].sort());count++;}assert.equal(count,1);
       const [[empty]]=await cx.query("SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()");assert.equal(values.count(empty.n),"0");
@@ -49,8 +60,6 @@ test("Company 9 equivalent real-service FY accounting workflow", {skip:process.e
     await run("committed migration chain, before all synthetic data",async()=>{
       const files=["2026-07-29-receipt-entries.sql","2026-08-01-vendor-payment-workflow.sql","2026-08-02-opening-balance-equity.sql","2026-08-10-purchase-orders-grn.sql","2026-08-12-grn-bill-item-link.sql","2026-08-18-subscription-foundation.sql","2026-08-21-platform-admin-foundation.sql","2026-08-24-sales-invoice-advanced-fields.sql","2026-08-26-cash-credit-sales-invoice-foundation.sql","2026-08-26-sales-invoice-payment-settlement-foundation.sql","2026-08-28-customer-receipt-multi-invoice-allocation.sql","2026-09-05-financial-year-foundation.sql","2026-09-05-core-accounting-financial-year-links.sql","2026-09-09-financial-year-lifecycle-open-event.sql","2026-09-11-report-read-schema-foundation.sql","2026-09-12-financial-year-close-foundation.sql","2026-09-29-trial-request-invitation-activation.sql"];
       for(const file of files)for(const sql of statements(fs.readFileSync(path.join(root,"db/migrations",file),"utf8")))await cx.query(sql);
-      const [[identity]]=await cx.query('SELECT @@hostname hostname');
-      await require('../db/migrations/2026-10-21-internal-member-activation').migrate(cx,{confirmation:'APPLY_INTERNAL_MEMBER_ACTIVATION_V1',transactionOwnership:'EXCLUSIVE_IDLE_CONNECTION',identity:{host:'127.0.0.1',port:3407,database:config.database,hostname:identity.hostname,version:'9.7.2',serverPort:3306}});
       const q2=require("../db/migrations/2026-10-12-operational-quantity-q2");
       await q2.migrate(cx,{confirmation:q2.CONFIRMATION,dedicatedConnection:true});
       await require("../db/migrations/2026-10-05-immutable-inventory-valuation").migrate(cx);
@@ -60,10 +69,21 @@ test("Company 9 equivalent real-service FY accounting workflow", {skip:process.e
     const migration = require("../db/migrations/2026-11-21-manual-journal-idempotency");
     const schema = require("../services/manualJournalSchema");
     const [[server]] = await cx.query("SELECT @@hostname hostname");
-    const options = { confirmation: migration.CONFIRMATION, transactionOwnership: "EXCLUSIVE_IDLE_CONNECTION", identity: { host: "127.0.0.1", port: 3407, serverPort: 3306, version: "9.7.2", hostname: server.hostname, database: config.database } };
+    const options = { confirmation: migration.CONFIRMATION, transactionOwnership: "EXCLUSIVE_IDLE_CONNECTION", identity: { host: "127.0.0.1", port: 3407, serverPort: 3306, version: expectedVersion, hostname: server.hostname, database: config.database } };
+    const guards = async () => (await cx.query("SELECT TRIGGER_NAME, ACTION_TIMING, EVENT_MANIPULATION, ACTION_ORIENTATION, ACTION_STATEMENT, CREATED FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() AND EVENT_OBJECT_TABLE='users' ORDER BY TRIGGER_NAME"))[0];
+    const originalGuards = await guards();
+    await run("inventory protections precede internal-member activation and survive it intact", async () => {
+      assert.deepEqual(originalGuards.map(t=>t.TRIGGER_NAME), ["iv_users_protect_delete","iv_users_protect_identity"]);
+      const activation = require("../db/migrations/2026-10-21-internal-member-activation");
+      const result = await activation.migrate(cx,{...options,confirmation:"APPLY_INTERNAL_MEMBER_ACTIVATION_V1"});
+      assert.equal(result.classification,"ALREADY_APPLIED");
+      assert.deepEqual(await guards(),originalGuards);
+    });
     await run("manual journal prerequisite installed through its committed runner", async () => {
       assert.equal((await migration.migrate(cx, options)).after, "ALREADY_APPLIED");
       await schema.inspect(cx);
+      await require("../services/internalMemberSchema").inspect(cx);
+      assert.deepEqual(await guards(),originalGuards);
       assert.equal((await require("../services/annualSubledgerReadinessService").inspectAnnualSchema(cx)).ready, true, "ANNUAL_PREREQUISITE_NOT_READY");
       await require("../services/inventoryGlSchema").assertReady(cx);
       const [invoiceColumns] = await cx.query("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='invoices'");
@@ -140,6 +160,12 @@ test("Company 9 equivalent real-service FY accounting workflow", {skip:process.e
     });
     const acquired = [], postedBills = [];
     const assertFailureUnchanged = async (fn, expected) => { const before = await snapshot(); await assert.rejects(fn(), expected); assert.deepEqual(await snapshot(), before); };
+    await run("referenced inventory preparer cannot change identity or be deleted after both migrations", async () => {
+      for (const sql of ["UPDATE users SET id=21", "UPDATE users SET company_id=10", "DELETE FROM users"]) {
+        await assertFailureUnchanged(() => cx.query(sql+" WHERE id=20 AND company_id=9"),
+          {sqlState:"45000",sqlMessage:"IV_MASTER_REFERENCED"});
+      }
+    });
     await run("real purchase orders, draft GRNs, independent cost approval, posting and partial bills", async () => {
       for (const [tag, date, price, purchase, parts] of [["A","2025-10-18","100","100000",[5,5]],["B","2025-10-19","200","200000",[10]]]) {
         const order = await call(po.createPurchaseOrder, { vendor_id: 1, po_number: `SYN-PO-${tag}`, po_date: date, items: [{ product_id: 1, quantity: "10", price, gst: "18" }] });

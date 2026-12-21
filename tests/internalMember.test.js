@@ -41,6 +41,58 @@ for(const [label,change]of Object.entries({engine:(sql,r)=>{if(sql.includes("inf
 test("schema fresh, compatible partial, applied and exact MySQL rendering",async()=>{const cx=new Fixture();assert.equal((await schema.inspect(cx)).classification,"ALREADY_APPLIED");cx.triggerNames.pop();assert.equal((await schema.inspect(cx,{partial:true})).classification,"COMPATIBLE_PARTIAL");await assert.rejects(schema.inspect(cx));cx.applied=false;cx.triggerNames=[];assert.equal((await schema.inspect(cx,{partial:true})).classification,"FRESH");assert.equal(schema.expression("(`state` = _utf8mb4'PENDING') and (`token_hash` is not null)"),schema.expression("state='PENDING' AND token_hash IS NOT NULL"));assert.notEqual(schema.expression("a=1 AND (b=2 OR c=3)"),schema.expression("(a=1 AND b=2) OR c=3"));});
 test("explicit confirmation, actor, tenant, UUID and target are not overrideable",()=>{for(const patch of [{companyId:8},{ownerId:20},{name:"owner"},{email:"other@example.invalid"},{idempotencyKey:"guess"},{operation:"AUTO"},{confirmation:""},{permissions:{}}])assert.throws(()=>service.validate({...input(),...patch}));});
 
+test("pinned migrations accept only the two reviewed versions and require exact server identity", async () => {
+  const verify = require("../utils/pinnedMysqlConnection").identity;
+  const target = {...identity, version:"9.7.4"};
+  const connection = (row, status=2) => ({
+    host:target.host, port:target.port,
+    query:async sql => sql==="DO 0" ? [{serverStatus:status}] : [[row]],
+  });
+  const server = {db:target.database, hostname:target.hostname, version:target.version, port:3306};
+  for (const version of ["9.7.2","9.7.4"]) {
+    await verify(connection({...server,version}), {...target,version});
+  }
+  for (const version of ["9.7.3","9.7.5","9.7.4-debug"]) {
+    await assert.rejects(verify(connection({...server,version}), {...target,version}), {code:"PILOT_IDENTITY_MISMATCH"});
+  }
+  for (const patch of [{version:"9.7.2"},{db:"other"},{hostname:"other"},{port:3307}]) {
+    await assert.rejects(verify(connection({...server,...patch}),target), {code:"PILOT_IDENTITY_MISMATCH"});
+  }
+  for (const patch of [{host:"other"},{port:3408},{serverPort:3307},{extra:true}]) {
+    await assert.rejects(verify(connection(server),{...target,...patch}), {code:"PILOT_IDENTITY_MISMATCH"});
+  }
+  await assert.rejects(verify(connection(server,3),target), {code:"PILOT_IDLE_CONNECTION_REQUIRED"});
+});
+
+test("inventory-first upgrades require the complete unaltered user trigger pair", async () => {
+  const guards = require("../services/inventoryValuationSchema").ownedTriggers
+    .filter(t=>t.table==="users").map(t=>({
+      EVENT_OBJECT_TABLE:t.table, TRIGGER_NAME:t.name, EVENT_MANIPULATION:t.event,
+      ACTION_TIMING:"BEFORE", ACTION_ORIENTATION:"ROW", ACTION_STATEMENT:t.body,
+    }));
+  const inspect = pair => {
+    const cx = new Fixture();
+    cx.mutateMetadata = (sql,rows) => {
+      if (sql.includes("information_schema.TABLES")) rows.push({TABLE_NAME:"iv_records"},{TABLE_NAME:"iv_operations"});
+      if (sql.includes("information_schema.TRIGGERS")) rows.push(...pair);
+    };
+    return schema.inspect(cx);
+  };
+  assert.equal((await inspect(guards)).classification,"ALREADY_APPLIED");
+  for (const pair of [[], guards.slice(1), [guards[0],guards[0]], [...guards,{...guards[0],TRIGGER_NAME:"unexpected"}],
+      [...guards,{...guards[0],EVENT_OBJECT_TABLE:"user_company_memberships",TRIGGER_NAME:"unexpected"}]]) {
+    await assert.rejects(inspect(pair),{code:"INTERNAL_MEMBER_SCHEMA_INCOMPATIBLE"});
+  }
+  for (const guard of guards) {
+    for (const change of [{TRIGGER_NAME:"unknown"},{EVENT_OBJECT_TABLE:"companies"},{ACTION_TIMING:"AFTER"},
+        {ACTION_ORIENTATION:"STATEMENT"},{EVENT_MANIPULATION:"INSERT"},
+        {ACTION_STATEMENT:guard.ACTION_STATEMENT.replace("IV_MASTER_REFERENCED","IV_MASTER_REFERENCED ")},
+        {ACTION_STATEMENT:guard.ACTION_STATEMENT.replace(" OR EXISTS"," AND EXISTS")}]) {
+      await assert.rejects(inspect(guards.map(t=>t===guard?{...t,...change}:t)),{code:"INTERNAL_MEMBER_SCHEMA_INCOMPATIBLE"});
+    }
+  }
+});
+
 test("trigger formatting normalization never hides changed identity literal whitespace",async()=>{
  const cx=new Fixture();cx.mutateMetadata=(sql,rows)=>{if(sql.includes("information_schema.TRIGGERS"))rows[0].ACTION_STATEMENT=rows[0].ACTION_STATEMENT.replace("RevEx FY Pilot Preparer","RevEx  FY Pilot Preparer");};
  await assert.rejects(service.provision(cx,input()),{code:"INTERNAL_MEMBER_SCHEMA_INCOMPATIBLE"});assert.equal(cx.writes.length,0);

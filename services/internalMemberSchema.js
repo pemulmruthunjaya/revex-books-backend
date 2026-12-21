@@ -54,9 +54,27 @@ const prerequisites = {
   user_company_memberships: { id:"int", user_id:"int", company_id:"int", membership_role:"enum('owner','staff')", is_default:"tinyint(1)", is_active:"tinyint(1)" },
   company_subscriptions: { company_id:"int", status:"varchar(30)", trial_end_at:"datetime", current_period_end_at:"datetime" },
 };
+const inventoryGuards = require("./inventoryValuationSchema").ownedTriggers.filter(t =>
+  t.name === "iv_users_protect_identity" || t.name === "iv_users_protect_delete");
+
+function checkUserTriggers(triggers, inventoryPresent) {
+  if (triggers.some(t => t.EVENT_OBJECT_TABLE === "user_company_memberships")) fail();
+  const guards = triggers.filter(t => t.EVENT_OBJECT_TABLE === "users" ||
+    inventoryGuards.some(g => g.name === t.TRIGGER_NAME));
+  // Clean installs can precede inventory. Upgrades must retain both protections.
+  if (!inventoryPresent && !guards.length) return;
+  if (!inventoryPresent || inventoryGuards.length !== 2 || guards.length !== 2) fail();
+  for (const expected of inventoryGuards) {
+    const actual = guards.find(t => t.TRIGGER_NAME === expected.name);
+    if (!actual || actual.EVENT_OBJECT_TABLE !== "users" || actual.ACTION_TIMING !== "BEFORE" ||
+        actual.EVENT_MANIPULATION !== expected.event || actual.ACTION_ORIENTATION !== "ROW" ||
+        actual.ACTION_STATEMENT !== expected.body) fail();
+  }
+}
+
 async function inspect(cx, { partial = false, locks = false } = {}) {
   const sql = statements();
-  const tables = await read(cx, "SELECT TABLE_NAME,ENGINE,TABLE_TYPE,TABLE_COLLATION,CREATE_OPTIONS FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN (?,?,?,?,?) ORDER BY TABLE_NAME", TABLES);
+  const tables = await read(cx, "SELECT TABLE_NAME,ENGINE,TABLE_TYPE,TABLE_COLLATION,CREATE_OPTIONS FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN (?,?,?,?,?,'iv_records','iv_operations') ORDER BY TABLE_NAME", TABLES);
   for (const name of TABLES) { const rows = tables.filter(t=>t.TABLE_NAME===name); if (!rows.length && name===TABLE && partial) continue;
     if (rows.length!==1 || rows[0].ENGINE!=="InnoDB" || rows[0].TABLE_TYPE!=="BASE TABLE" || rows[0].CREATE_OPTIONS) fail();
     if (locks) await cx.query(`SELECT 1 FROM \`${name}\` LIMIT 0`);
@@ -74,8 +92,10 @@ async function inspect(cx, { partial = false, locks = false } = {}) {
   if(fks.some(r=>r.REFERENCED_TABLE_SCHEMA!==r.EXPECTED_SCHEMA)) fail();
   const checks=await read(cx,"SELECT t.TABLE_NAME,t.CONSTRAINT_NAME,t.ENFORCED,c.CHECK_CLAUSE FROM information_schema.TABLE_CONSTRAINTS t JOIN information_schema.CHECK_CONSTRAINTS c ON c.CONSTRAINT_SCHEMA=t.CONSTRAINT_SCHEMA AND c.CONSTRAINT_NAME=t.CONSTRAINT_NAME WHERE t.CONSTRAINT_SCHEMA=DATABASE() AND t.TABLE_NAME IN (?,?,?,?,?) ORDER BY t.TABLE_NAME,t.CONSTRAINT_NAME",TABLES);
   if(checks.some(r=>r.ENFORCED!=="YES")) fail();
-  const triggers=await read(cx,"SELECT EVENT_OBJECT_TABLE,TRIGGER_NAME,ACTION_TIMING,EVENT_MANIPULATION,ACTION_STATEMENT FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() AND EVENT_OBJECT_TABLE IN (?,?,?,?,?) ORDER BY TRIGGER_NAME",TABLES);
-  if(triggers.some(r=>["users","user_company_memberships"].includes(r.EVENT_OBJECT_TABLE))) fail();
+  const triggers=await read(cx,"SELECT EVENT_OBJECT_TABLE,TRIGGER_NAME,ACTION_TIMING,EVENT_MANIPULATION,ACTION_ORIENTATION,ACTION_STATEMENT FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() AND (EVENT_OBJECT_TABLE IN (?,?,?,?,?) OR TRIGGER_NAME IN (?,?)) ORDER BY TRIGGER_NAME",[...TABLES,...inventoryGuards.map(g=>g.name)]);
+  const inventory = tables.filter(t => ["iv_records", "iv_operations"].includes(t.TABLE_NAME));
+  if (inventory.length === 1) fail();
+  checkUserTriggers(triggers, inventory.length === 2);
   const present=tables.some(t=>t.TABLE_NAME===TABLE), missing=[];
   if (!present) { if(triggers.some(r=>r.EVENT_OBJECT_TABLE===TABLE)) fail(); return {missing:sql,classification:"FRESH"}; }
   const own=cols.filter(c=>c.TABLE_NAME===TABLE); if(own.length!==Object.keys(columns).length || tables.find(t=>t.TABLE_NAME===TABLE).TABLE_COLLATION!=="utf8mb4_bin") fail();
