@@ -7,9 +7,46 @@ const {
   getDefaultFinancialYear,
   getFinancialYear,
   listFinancialYearEvents,
+  listFinancialYears,
   resolveFinancialYearForDate,
   setDefaultFinancialYear,
 } = require("../services/financialYearService");
+
+const gl = require("../services/inventoryGlService");
+const fyList = async (company, evidence) => {
+  const calls = [];
+  const years = await listFinancialYears(company, {
+    async query(sql, args) {
+      calls.push([sql, args]);
+      if (calls.length === 1) return [[15, 16].map(id => ({
+        id, company_id: company, code: String(id), status: "OPEN", is_default: id === 15 ? 1 : 0,
+      }))];
+      if (evidence instanceof Error) throw evidence;
+      return [evidence.map(result => ({ result }))];
+    },
+  });
+  assert.equal(calls.length, 2);
+  assert.match(calls[1][0], /FROM iv_operations WHERE company_id=\? AND action=\?/);
+  assert.deepEqual(calls[1][1], [String(company), "GL_CUTOVER"]);
+  assert.deepEqual(years.map(y => [y.id, y.company_id, y.is_default]), [[15, company, true], [16, company, false]]);
+  return years.map(y => y.reporting_start_date);
+};
+
+test("FY list uses one verified company cutover for all years", async () => {
+  for (const [id, date] of [[9, "2026-10-17"], [10, "2026-06-02"]]) {
+    assert.deepEqual(await fyList(id, [gl.seal({ date })]), [date, date]);
+  }
+});
+
+test("FY selection survives absent, inaccessible or invalid cutover evidence", async () => {
+  const event = gl.seal({ date: "2026-10-17" });
+  for (const evidence of [[], Object.assign(new Error(), { code: "ER_NO_SUCH_TABLE" }),
+    Object.assign(new Error(), { code: "ER_BAD_FIELD_ERROR" }), [event, event],
+    [{ ...event, date: "2026-10-18" }], [gl.seal({ date: "2026-02-30" })]]) {
+    assert.deepEqual(await fyList(11, evidence), [null, null]);
+  }
+  await assert.rejects(listFinancialYears(11, { query: async () => { throw Error("FY lookup failed"); } }), /FY lookup failed/);
+});
 
 test("accounting dates preserve explicit local calendar dates", () => {
   assert.equal(accountingDate("2026-04-01", "date"), "2026-04-01");

@@ -193,13 +193,27 @@ const mapDatabaseError = (error) => {
   return error;
 };
 
+// Optional report metadata must never prevent selection of an existing FY.
+const reportingStartDate = async (executor, companyId) => {
+  const gl = require("./inventoryGlService");
+  try {
+    const event = await gl.cutover(executor, companyId);
+    return event ? accountingDate(event.date, "reporting_start_date") : null;
+  } catch {
+    // Missing inventory schema or unverifiable evidence disables reporting only.
+    return null;
+  }
+};
+
 const listFinancialYears = async (companyId, executor = db) => {
   const normalizedCompanyId = positiveId(companyId, "companyId");
   const [rows] = await executor.query(
     `${FY_SELECT} WHERE company_id=? ORDER BY start_date DESC,id DESC`,
     [normalizedCompanyId]
   );
-  return rows.map(rowShape);
+  if (!rows.length) return [];
+  const start = await reportingStartDate(executor, normalizedCompanyId);
+  return rows.map(row => ({ ...rowShape(row), reporting_start_date: start }));
 };
 
 const getFinancialYear = async (companyId, financialYearId, executor = db) => {
