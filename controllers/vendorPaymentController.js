@@ -1,3 +1,4 @@
+const { readBillPaymentHistory } = require("../services/billBalanceService");
 const db = require("../db/connection");
 const {
   ensureVendorPaymentSchema,
@@ -26,15 +27,14 @@ exports.getVendorPayments = async (req, res) => {
   try {
     await ensureVendorPaymentSchema();
     const companyId = req.user.company_id;
+    if (req.query.bill_id) {
+      return res.json(await readBillPaymentHistory(db, companyId, req.query));
+    }
     const clauses = ["vp.company_id = ?", "vp.status = 'SUCCESS'"];
     const params = [companyId];
     if (req.query.vendor_id) {
       clauses.push("vp.vendor_id = ?");
       params.push(req.query.vendor_id);
-    }
-    if (req.query.bill_id) {
-      clauses.push("vp.bill_id = ?");
-      params.push(req.query.bill_id);
     }
     const [payments] = await db.query(
       `SELECT vp.*,v.name vendor_name,COALESCE(b.bill_number,annual.opening_references) bill_number,a.account_name paid_from_account_name,
@@ -61,6 +61,7 @@ exports.getVendorPayments = async (req, res) => {
     if (["RECEIPT_SCHEMA_NOT_READY", "VENDOR_PAYMENT_SCHEMA_NOT_READY"].includes(error.code)) {
       return res.status(503).json({ success: false, code: error.code, message: error.message });
     }
+    if (error.code === "ANNUAL_INVALID_DATE") return res.status(400).json({ message: "Invalid as_of date" });
     console.error("Get vendor payments error:", error);
     return res.status(500).json({ message: "Failed to fetch vendor payments" });
   }

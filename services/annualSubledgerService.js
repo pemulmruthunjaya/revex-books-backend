@@ -85,15 +85,20 @@ const lockScope = async (cx, companyId, userId, businessDate, owner = false) => 
   return id(years[0].id);
 };
 
-const remaining = async (cx, row, cutoff) => {
-  const [totals] = await cx.query(`SELECT COALESCE(SUM(a.amount),0) allocated,
+// The same cutoff and reversal rules apply to individual items and invoice projections.
+const allocationTotalsSql = (opening = false) => `SELECT COALESCE(SUM(a.amount),0) allocated,
     COALESCE(SUM(CASE WHEN r.reversal_date<=? THEN r.amount ELSE 0 END),0) reversed
     FROM annual_subledger_allocations a LEFT JOIN annual_subledger_allocation_reversals r
       ON r.allocation_id=a.id AND r.company_id=a.company_id
-    WHERE a.opening_item_id=? AND a.company_id=? AND a.settlement_date<=?`, [cutoff, row.id, row.company_id, cutoff]);
-  const value = minor(row.original_amount) - minor(totals[0].allocated) + minor(totals[0].reversed);
-  if (value < 0n || value > minor(row.original_amount)) fail("ANNUAL_BALANCE_INVALID");
+    WHERE a.opening_item_id=${opening ? "o.id" : "?"} AND a.company_id=${opening ? "o.company_id" : "?"} AND a.settlement_date<=?`;
+const remainingFromTotals = (original, allocated, reversed) => {
+  const value = minor(original) - minor(allocated) + minor(reversed);
+  if (value < 0n || value > minor(original)) fail("ANNUAL_BALANCE_INVALID");
   return money(value);
+};
+const remaining = async (cx, row, cutoff) => {
+  const [[totals]] = await cx.query(allocationTotalsSql(), [cutoff, row.id, row.company_id, cutoff]);
+  return remainingFromTotals(row.original_amount, totals.allocated, totals.reversed);
 };
 
 const journal = async (cx, { companyId, fyId, key, businessDate, actor, debitAccount, creditAccount, amount, source = "annual_settlement" }) => {
@@ -239,4 +244,4 @@ const reverseSettlement = async (cx, body, user) => {
     VALUES (?,?,?,?,?,?,?,?,?,?)`, [companyId, fyId, row.id, row.amount, businessDate, journalId, key, fingerprint, reason, actor]);
   return { duplicate: false, journal_entry_id: journalId };
 };
-module.exports = { error, fail, digest, id, minor, money, uuid, date, write, transaction, normalizeSelection, assertOpeningItemScope, assertExpectedBalance, assertReplayMatches, lockScope, remaining, journal, postSettlement, listOpenings, reverseSettlement };
+module.exports = { error, fail, digest, id, minor, money, uuid, date, write, transaction, normalizeSelection, assertOpeningItemScope, assertExpectedBalance, assertReplayMatches, lockScope, allocationTotalsSql, remainingFromTotals, remaining, journal, postSettlement, listOpenings, reverseSettlement };

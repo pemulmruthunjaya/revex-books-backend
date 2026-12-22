@@ -1,3 +1,4 @@
+const { readBillBalances } = require("../services/billBalanceService");
 const db = require("../db/connection");
 const {
   ensureVendorPaymentSchema,
@@ -203,49 +204,13 @@ exports.createBill = async (req, res) => {
 exports.getBills = async (req, res) => {
   try {
     await ensureVendorPaymentSchema();
-    const company_id = req.user.company_id;
-    const { vendor_id } = req.query;
-
-    const params = [company_id];
-    let vendorFilter = "";
-
-    if (vendor_id) {
-      vendorFilter = " AND b.vendor_id = ?";
-      params.push(vendor_id);
-    }
-
-    const [rows] = await db.query(
-      `
-      SELECT
-        b.*,
-        v.name AS vendor_name,
-        GREATEST(COALESCE(payment_totals.paid_amount,0),COALESCE(b.paid_amount,0)) AS paid_amount,
-        GREATEST(b.total_amount-GREATEST(COALESCE(payment_totals.paid_amount,0),COALESCE(b.paid_amount,0)),0) AS due_amount,
-        CASE
-          WHEN GREATEST(b.total_amount-GREATEST(COALESCE(payment_totals.paid_amount,0),COALESCE(b.paid_amount,0)),0)<=0 THEN 'Paid'
-          WHEN GREATEST(COALESCE(payment_totals.paid_amount,0),COALESCE(b.paid_amount,0))>0 THEN 'Partial Paid'
-          ELSE 'Unpaid' END AS status
-      FROM bills b
-      LEFT JOIN vendors v
-        ON b.vendor_id = v.id
-       AND v.company_id = b.company_id
-       AND (v.status IS NULL OR v.status <> 'Inactive')
-      LEFT JOIN (
-        SELECT bill_id, company_id, SUM(amount) AS paid_amount
-        FROM vendor_payments WHERE status='SUCCESS'
-        GROUP BY bill_id, company_id
-      ) payment_totals
-        ON payment_totals.bill_id = b.id
-       AND payment_totals.company_id = b.company_id
-      WHERE b.company_id = ?
-      ${vendorFilter}
-      ORDER BY b.id DESC
-    `,
-      params,
-    );
-
+    const rows = await readBillBalances(db, req.user.company_id, {
+      asOf: req.query?.as_of,
+      vendorId: req.query?.vendor_id,
+    });
     res.json(rows);
   } catch (error) {
+    if (error.code === "ANNUAL_INVALID_DATE") return res.status(400).json({ message: "Invalid as_of date" });
     console.error(error);
     res.status(500).json({ message: "Server error" });
   }
@@ -262,43 +227,10 @@ exports.getBillById = async (req, res) => {
     const { id } = req.params;
     const company_id = req.user.company_id;
 
-    const [bill] = await db.query(
-      `
-      SELECT
-        b.*,
-        v.name AS vendor_name,
-        v.phone AS vendor_phone,
-        v.email AS vendor_email,
-        v.gst_number AS vendor_gst_number,
-        v.address AS vendor_address,
-        gr.grn_number AS source_grn_number,
-        po.po_number AS source_po_number,
-        GREATEST(COALESCE(payment_totals.paid_amount,0),COALESCE(b.paid_amount,0)) AS paid_amount,
-        GREATEST(b.total_amount-GREATEST(COALESCE(payment_totals.paid_amount,0),COALESCE(b.paid_amount,0)),0) AS due_amount,
-        CASE
-          WHEN GREATEST(b.total_amount-GREATEST(COALESCE(payment_totals.paid_amount,0),COALESCE(b.paid_amount,0)),0)<=0 THEN 'Paid'
-          WHEN GREATEST(COALESCE(payment_totals.paid_amount,0),COALESCE(b.paid_amount,0))>0 THEN 'Partial Paid'
-          ELSE 'Unpaid' END AS status
-      FROM bills b
-      LEFT JOIN vendors v
-        ON b.vendor_id = v.id
-       AND v.company_id = b.company_id
-      LEFT JOIN goods_receipts gr
-        ON gr.id = b.source_grn_id AND gr.company_id = b.company_id
-      LEFT JOIN purchase_orders po
-        ON po.id = b.source_purchase_order_id AND po.company_id = b.company_id
-      LEFT JOIN (
-        SELECT bill_id, company_id, SUM(amount) AS paid_amount
-        FROM vendor_payments WHERE status='SUCCESS'
-        GROUP BY bill_id, company_id
-      ) payment_totals
-        ON payment_totals.bill_id = b.id
-       AND payment_totals.company_id = b.company_id
-      WHERE b.id = ? AND b.company_id = ?
-      LIMIT 1
-    `,
-      [id, company_id],
-    );
+    const bill = await readBillBalances(db, company_id, {
+      asOf: req.query?.as_of,
+      billId: id,
+    });
 
     if (!bill.length) {
       return res.status(404).json({ message: "Bill not found" });
@@ -323,6 +255,7 @@ exports.getBillById = async (req, res) => {
       items,
     });
   } catch (error) {
+    if (error.code === "ANNUAL_INVALID_DATE") return res.status(400).json({ message: "Invalid as_of date" });
     console.error(error);
     res.status(500).json({ message: "Server error" });
   }
