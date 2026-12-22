@@ -56,7 +56,7 @@ exports.getAllJournalEntries = async (req, res) => {
         }
 
         const [rows] = await db.execute(
-            `SELECT je.id, je.journal_no, je.journal_date, je.narration,
+            `SELECT je.id, je.journal_no, DATE_FORMAT(je.journal_date, '%Y-%m-%d') AS journal_date, je.narration,
                     je.total_debit, je.total_credit, ${effectiveSourceType} AS source_type, je.source_id,
                     CASE
                       WHEN ${effectiveSourceType} = 'manual' THEN 'manual'
@@ -109,7 +109,7 @@ exports.getSingleJournalEntry = async (req, res) => {
          */
         const [journalRows] = await db.execute(
             `
-            SELECT je.*,
+            SELECT je.*, DATE_FORMAT(je.journal_date, '%Y-%m-%d') AS business_date,
                    CASE
                      WHEN re.id IS NOT NULL AND re.receipt_type = 'CUSTOMER' THEN 'customer_receipt'
                      WHEN re.id IS NOT NULL THEN 'receipt_entry'
@@ -153,13 +153,11 @@ exports.getSingleJournalEntry = async (req, res) => {
             [id, company_id]
         );
 
+        // Keep the calendar date independent of the Node process time zone.
+        const { business_date, history_source_type, ...journal } = journalRows[0];
         res.status(200).json({
             success: true,
-            journal: {
-                ...journalRows[0],
-                source_type: journalRows[0].history_source_type,
-                history_source_type: undefined
-            },
+            journal: { ...journal, journal_date: business_date, source_type: history_source_type },
             details: detailRows
         });
 

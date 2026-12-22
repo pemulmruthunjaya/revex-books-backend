@@ -27,7 +27,7 @@ exports.getPaymentEntryById = async (req, res) => {
   try {
     await ensureVendorPaymentSchema();
     const [rows] = await db.query(
-      `SELECT je.id,je.journal_no payment_no,je.journal_date payment_date,
+      `SELECT je.id,je.journal_no payment_no,DATE_FORMAT(je.journal_date, '%Y-%m-%d') AS payment_date,
               je.narration,je.total_debit amount,je.vendor_id,v.name vendor_name,
               paid_to.account_id paid_to_account_id,
               paid_to.account_name paid_to_account_name,
