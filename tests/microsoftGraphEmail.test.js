@@ -300,7 +300,15 @@ test("all tests remain mocked and the provider performs no import-time network c
 });
 
 for (const failure of ["headers", "body-stall", "body-abort", "invalid-json", "non-2xx", "malformed"]) {
-  test(`shared token acquisition recovers after ${failure} without leaking sensitive content`, async () => {
+  test(`shared token acquisition recovers after ${failure} without leaking sensitive content`, { timeout: 5000 }, async (t) => {
+    // The provider checks both a timer and elapsed monotonic time. Drive both
+    // from the test, so a busy event loop cannot expire an unstalled request.
+    const timeoutMs = 20;
+    let elapsed = 0;
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    t.mock.method(performance, "now", () => elapsed);
+    let reachedStall;
+    const stalled = new Promise(resolve => { reachedStall = resolve; });
     const logs = [];
     let tokenCalls = 0;
     let sends = 0;
@@ -316,7 +324,10 @@ for (const failure of ["headers", "body-stall", "body-abort", "invalid-json", "n
       tokenCalls++;
       if (tokenCalls > 1) return response({ json: { access_token: "fresh-synthetic-token", expires_in: 3600 } });
       firstSignal = signal;
-      if (failure === "headers") return new Promise(() => {});
+      if (failure === "headers") {
+        reachedStall();
+        return new Promise(() => {});
+      }
       await new Promise((resolve) => setImmediate(resolve));
       return {
         ok: failure !== "non-2xx",
@@ -326,23 +337,38 @@ for (const failure of ["headers", "body-stall", "body-abort", "invalid-json", "n
           bodyStarted = true;
           if (consumed) return { done: true };
           consumed = true;
-          if (failure === "body-stall") return new Promise((resolve) => { releaseBody = resolve; });
+          if (failure === "body-stall") return new Promise((resolve) => {
+            releaseBody = resolve;
+            reachedStall();
+          });
           if (failure === "body-abort") {
-            return new Promise((_, reject) => signal.addEventListener("abort", () => {
-              const error = new Error(sensitive);
-              error.name = "AbortError";
-              reject(error);
-            }, { once: true }));
+            return new Promise((_, reject) => {
+              signal.addEventListener("abort", () => {
+                const error = new Error(sensitive);
+                error.name = "AbortError";
+                reject(error);
+              }, { once: true });
+              reachedStall();
+            });
           }
           return { done: false, value: new TextEncoder().encode(failure === "invalid-json" ? "{invalid" : JSON.stringify({ error: sensitive })) };
         } }; } },
       };
     };
-    const provider = createMicrosoftGraphProvider({ environment: environment(), fetchImpl, timeoutMs: 20,
+    const provider = createMicrosoftGraphProvider({ environment: environment(), fetchImpl, timeoutMs,
       logger: { error(...args) { logs.push(args); } } });
     const message = { to: "private@example.test", subject: sensitive, text: sensitive };
-    const results = await Promise.all([provider.sendMail(message), provider.sendMail(message), provider.sendMail(message)]);
+    const pending = Promise.all([provider.sendMail(message), provider.sendMail(message), provider.sendMail(message)]);
     const timeout = ["headers", "body-stall", "body-abort"].includes(failure);
+    if (timeout) {
+      await stalled;
+      assert.equal(tokenCalls, 1);
+      assert.equal(firstSignal.aborted, false);
+      assert.equal(bodyStarted, failure !== "headers");
+      elapsed = timeoutMs;
+      t.mock.timers.tick(timeoutMs);
+    }
+    const results = await pending;
     const code = timeout ? "MS_GRAPH_TIMEOUT" : failure === "non-2xx" ? "MS_GRAPH_TOKEN_REQUEST_FAILED" : "MS_GRAPH_TOKEN_RESPONSE_INVALID";
     for (const result of results) assert.deepEqual(result, { sent: false, reason: "delivery_failed", code });
     assert.equal(tokenCalls, 1);
