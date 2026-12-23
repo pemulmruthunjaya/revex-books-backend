@@ -104,3 +104,63 @@ test("bill list, detail and allocated history agree across reversal and repeated
     await connection.end();
   }
 });
+
+// The original invoice remains unchanged. All later receipts and reversals
+// belong to its opening chain, never to the direct Receipt Entry dropdown.
+test("invoice balances and receipt options across close, reversal and second carry", { skip: !enabled }, async () => {
+  const assert = require("node:assert/strict");
+  const { readInvoiceBalances } = require("../services/invoiceBalanceService");
+  const { getCustomerOpenInvoices } = require("../services/receiptEntryService");
+  const { listOpenings } = require("../services/annualSubledgerService");
+  const connection = await isolatedConnection();
+  const fixture = `WITH customers AS (
+    SELECT 4 id, 1 company_id, 'Buyer' name, NULL phone, NULL email, NULL shipping_address, NULL billing_address, NULL address
+  ), invoices AS (
+    SELECT 1 id, 1 company_id, 4 customer_id, 'Buyer' customer_name, 'INV-0001' invoice_number,
+      2000 total_amount, 'partial' status, 'PARTIAL' payment_status, '2026-12-22' invoice_date,
+      NULL customer_phone, NULL shipping_address
+    UNION ALL SELECT 2,1,4,'Buyer','DIRECT',200,'pending','UNPAID','2027-04-01',NULL,NULL
+    UNION ALL SELECT 3,1,5,'Buyer','OTHER',200,'pending','UNPAID','2027-04-01',NULL,NULL
+  ), payments AS (
+    SELECT 1 invoice_id, 1 company_id, 1000 amount, '2026-12-22' payment_date
+  ), bills AS (SELECT NULL id,NULL company_id,NULL bill_number),
+  financial_years AS (
+    SELECT 2 id,1 company_id,'OPEN' status,'2027-04-01' start_date,'2028-03-31' end_date
+    UNION ALL SELECT 3,1,'OPEN','2028-04-01','2029-03-31'
+  ), subledger_opening_items AS (
+    SELECT 1 id,1 company_id,1 original_invoice_id,NULL original_bill_id,4 customer_id,
+      'CUSTOMER' party_type,'ANNUAL_CARRY_FORWARD' origin,'ORIGINAL' entry_kind,
+      '2027-04-01' effective_date,1000 original_amount,1 original_financial_year_id,2 financial_year_id
+    UNION ALL SELECT 2,1,1,NULL,4,'CUSTOMER','ANNUAL_CARRY_FORWARD','ORIGINAL','2028-04-01',600,1,3
+    UNION ALL SELECT 3,2,2,NULL,4,'CUSTOMER','ANNUAL_CARRY_FORWARD','ORIGINAL','2027-04-01',200,1,2
+  ), annual_subledger_allocations AS (
+    SELECT 1 id,1 opening_item_id,1 company_id,1000 amount,'2027-04-01' settlement_date
+    UNION ALL SELECT 2,1,1,400,'2027-04-03'
+    UNION ALL SELECT 3,2,1,600,'2028-04-02'
+  ), annual_subledger_allocation_reversals AS (
+    SELECT 1 allocation_id,1 company_id,1000 amount,'2027-04-02' reversal_date
+  ) `;
+  const db = { query: (sql, args) => connection.query(fixture + sql, args) };
+  try {
+    await connection.query("START TRANSACTION READ ONLY");
+    const options = await getCustomerOpenInvoices(1, 4, db);
+    assert.deepEqual(options.invoices.map(row => row.invoice_number), ["DIRECT"]);
+    for (const [date, due] of [
+      ["2027-03-31", 1000], ["2027-04-01", 0], ["2027-04-02", 1000],
+      ["2027-04-03", 600], ["2028-04-01", 600], ["2028-04-02", 0],
+    ]) {
+      for (const id of [undefined, 1]) {
+        const rows = await readInvoiceBalances(db, 1, date, id);
+        const matches = rows.filter(row => row.id === 1);
+        assert.equal(matches.length, 1);
+        assert.equal(Number(matches[0].due_amount), due);
+        assert.equal(Number(matches[0].paid_amount), 2000 - due);
+      }
+      const items = await listOpenings(db, 1, "CUSTOMER", 4, date);
+      assert.deepEqual(items.map(item => Number(item.remaining_amount)), date >= "2027-04-01" && due ? [due] : []);
+    }
+  } finally {
+    await connection.rollback();
+    await connection.end();
+  }
+});

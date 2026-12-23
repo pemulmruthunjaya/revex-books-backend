@@ -107,14 +107,14 @@ const ensureSystemAccount = async (
   return { id: result.insertId, account_code: code, account_name: name, account_type: type };
 };
 
-const getCustomerOpenInvoices = async (companyId, customerId) => {
-  const [customers] = await db.query(
+const getCustomerOpenInvoices = async (companyId, customerId, executor = db) => {
+  const [customers] = await executor.query(
     "SELECT id, name FROM customers WHERE id = ? AND company_id = ? LIMIT 1",
     [customerId, companyId]
   );
   if (!customers.length) return null;
 
-  const [invoices] = await db.query(
+  const [invoices] = await executor.query(
     `SELECT i.id, i.invoice_number, i.invoice_date, i.total_amount,
             COALESCE(SUM(p.amount), 0) AS already_paid,
             GREATEST(i.total_amount - COALESCE(SUM(p.amount), 0), 0) AS outstanding_amount
@@ -122,12 +122,19 @@ const getCustomerOpenInvoices = async (companyId, customerId) => {
      LEFT JOIN payments p
        ON p.invoice_id = i.id AND p.company_id = i.company_id
      WHERE i.company_id = ?
-       AND i.customer_name = ?
+       AND (i.customer_id = ? OR (i.customer_id IS NULL AND i.customer_name = ?))
+       -- Once carried, only the annual opening is eligible, even after a reversal.
+       AND NOT EXISTS (
+         SELECT 1 FROM subledger_opening_items o
+         WHERE o.company_id = i.company_id AND o.original_invoice_id = i.id
+           AND o.party_type = 'CUSTOMER' AND o.origin = 'ANNUAL_CARRY_FORWARD'
+           AND o.entry_kind = 'ORIGINAL'
+       )
        AND LOWER(COALESCE(i.status, 'pending')) <> 'cancelled'
      GROUP BY i.id, i.invoice_number, i.invoice_date, i.total_amount
      HAVING outstanding_amount > 0
      ORDER BY i.invoice_date, i.id`,
-    [companyId, customers[0].name]
+    [companyId, customers[0].id, customers[0].name]
   );
   return { customer: customers[0], invoices };
 };

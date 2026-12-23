@@ -1,4 +1,5 @@
 const db = require("../db/connection");
+const { readInvoiceBalances } = require("../services/invoiceBalanceService");
 const { sendUnexpectedError } = require("../utils/errorResponse");
 const crypto = require("node:crypto");
 const { ensureReceiptEntrySchema, normalizePaymentMethod, postReceipt } = require("../services/receiptEntryService");
@@ -847,36 +848,10 @@ exports.getNextInvoiceNumber = async (req, res) => {
  */
 exports.getInvoices = async (req, res) => {
   try {
-    const [rows] = await db.query(
-      `SELECT
-        i.*,
-        COALESCE(LOWER(i.payment_status), LOWER(COALESCE(i.status, 'pending'))) AS status,
-        CASE
-          WHEN i.payment_status IS NULL AND LOWER(COALESCE(i.status, '')) = 'paid' THEN i.total_amount
-          ELSE COALESCE(payment_totals.paid_amount, 0)
-        END AS paid_amount,
-        GREATEST(
-          i.total_amount -
-          CASE
-            WHEN i.payment_status IS NULL AND LOWER(COALESCE(i.status, '')) = 'paid' THEN i.total_amount
-            ELSE COALESCE(payment_totals.paid_amount, 0)
-          END,
-          0
-        ) AS due_amount
-       FROM invoices i
-       LEFT JOIN (
-         SELECT invoice_id, company_id, SUM(amount) AS paid_amount
-         FROM payments
-         GROUP BY invoice_id, company_id
-       ) payment_totals
-         ON payment_totals.invoice_id = i.id
-        AND payment_totals.company_id = i.company_id
-       WHERE i.company_id=?
-       ORDER BY i.id DESC`,
-      [req.user.company_id]
-    );
+    const rows = await readInvoiceBalances(db, req.user.company_id, req.query?.as_of);
     res.json(rows);
   } catch (error) {
+    if (error.code === "ANNUAL_INVALID_DATE") return res.status(400).json({ message: "Invalid as_of date" });
     return sendUnexpectedError(req, res, error, "Invoice list");
   }
 };
@@ -891,39 +866,7 @@ exports.getInvoiceById = async (req, res) => {
     const { id } = req.params;
     const company_id = req.user.company_id;
 
-    const [invoice] = await db.query(
-      `SELECT
-        i.*,
-        COALESCE(i.customer_phone, c.phone) AS customer_phone,
-        c.email AS customer_email,
-        COALESCE(i.shipping_address, c.shipping_address, c.billing_address, c.address) AS customer_address,
-        COALESCE(LOWER(i.payment_status), LOWER(COALESCE(i.status, 'pending'))) AS status,
-        CASE
-          WHEN i.payment_status IS NULL AND LOWER(COALESCE(i.status, '')) = 'paid' THEN i.total_amount
-          ELSE COALESCE(payment_totals.paid_amount, 0)
-        END AS paid_amount,
-        GREATEST(
-          i.total_amount -
-          CASE
-            WHEN i.payment_status IS NULL AND LOWER(COALESCE(i.status, '')) = 'paid' THEN i.total_amount
-            ELSE COALESCE(payment_totals.paid_amount, 0)
-          END,
-          0
-        ) AS due_amount
-       FROM invoices i
-       LEFT JOIN customers c
-         ON c.id = i.customer_id
-        AND c.company_id = i.company_id
-       LEFT JOIN (
-         SELECT invoice_id, company_id, SUM(amount) AS paid_amount
-         FROM payments
-         GROUP BY invoice_id, company_id
-       ) payment_totals
-         ON payment_totals.invoice_id = i.id
-        AND payment_totals.company_id = i.company_id
-       WHERE i.id=? AND i.company_id=?`,
-      [id, company_id]
-    );
+    const invoice = await readInvoiceBalances(db, company_id, req.query?.as_of, id);
 
     if (!invoice.length) {
       return res.status(404).json({ message: "Invoice not found" });
@@ -948,6 +891,7 @@ exports.getInvoiceById = async (req, res) => {
       items
     });
   } catch (error) {
+    if (error.code === "ANNUAL_INVALID_DATE") return res.status(400).json({ message: "Invalid as_of date" });
     return sendUnexpectedError(req, res, error, "Invoice read");
   }
 };
