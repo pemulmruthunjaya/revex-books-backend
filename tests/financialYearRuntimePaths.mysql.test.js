@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const db = require("../db/connection");
 const { createHarness, routeSharedDbToPool } = require("./helpers/mysqlTestHarness");
-const { applyRuntimeFixture } = require("./helpers/runtimeFixture");
+const applyRuntimeFixture = require("./helpers/runtimeAccountingFixture");
 
 const enabled = process.env.REVEX_FY_HARNESS_INTEGRATION === "1";
 const user = { company_id: 301, user_id: 401 };
@@ -31,9 +31,9 @@ const counts = async (pool) => {
 };
 
 test("complete FY-2B runtime matrix uses real disposable MySQL", { skip: !enabled, timeout: 120000 }, async (t) => {
-  const harness = await createHarness();
+  const harness = await createHarness({ accounting: true });
   t.after(async () => harness.close());
-  await applyRuntimeFixture(harness);
+  const approved = await applyRuntimeFixture(harness);
   const restore = routeSharedDbToPool(db, harness.pool);
   t.after(restore);
 
@@ -60,7 +60,7 @@ test("complete FY-2B runtime matrix uses real disposable MySQL", { skip: !enable
   };
 
   const current = await createInvoice("2026-08-12", "matrix-current");
-  assert.equal(current.status, 201);
+  assert.equal(current.status, 201, JSON.stringify(current.body));
   const [[currentInvoice]] = await harness.pool.query("SELECT * FROM invoices WHERE id=?", [current.body.invoice_id]);
   assert.equal(Number(currentInvoice.financial_year_id), Number(currentFy.id));
   assert.equal(Number(currentInvoice.company_id), 301);
@@ -97,12 +97,12 @@ test("complete FY-2B runtime matrix uses real disposable MySQL", { skip: !enable
 
   const createBill = async (date, number) => {
     const out = response();
-    await billController.createBill({ user, body: { vendor_id: 601, bill_number: number, bill_date: date, items: [{ product_id: 701, name: "Synthetic Product", qty: 3, price: 80, mrp: 150, gst: 18 }] } }, out.api);
+    await billController.createBill({ user, body: { vendor_id: 601, bill_number: number, bill_date: date, valuation_lines: [approved], items: [{ product_id: 701, name: "Synthetic Product", qty: 3, price: 80, mrp: 150, gst: 18 }] } }, out.api);
     return out.state;
   };
   const beforeBill = await counts(harness.pool);
   const bill = await createBill("2026-08-14", "SYN-BILL-1");
-  assert.equal(bill.status, 201);
+  assert.equal(bill.status, 201, JSON.stringify(bill.body));
   const [[billRow]] = await harness.pool.query("SELECT * FROM bills WHERE id=?", [bill.body.bill_id]);
   assert.equal(Number(billRow.financial_year_id), Number(currentFy.id));
   assert.equal((await counts(harness.pool)).stock, beforeBill.stock + 3);
@@ -134,7 +134,7 @@ test("complete FY-2B runtime matrix uses real disposable MySQL", { skip: !enable
   assert.deepEqual(await counts(harness.pool), beforeExpenseGap);
 
   const manual = response();
-  await journalController.createJournalEntry({ user, body: { journal_date: "2026-08-17", narration: "Synthetic journal", entries: [{ account_id: 801, debit: 10, credit: 0 }, { account_id: 802, debit: 0, credit: 10 }] } }, manual.api);
+  await journalController.createJournalEntry({ user, body: { idempotency_key: "55555555-5555-4555-8555-555555555555", journal_date: "2026-08-17", narration: "Synthetic journal", entries: [{ account_id: 801, debit: 10, credit: 0 }, { account_id: 802, debit: 0, credit: 10 }] } }, manual.api);
   assert.equal(manual.state.status, 201);
   const [[manualRow]] = await harness.pool.query("SELECT financial_year_id FROM journal_entries WHERE id=?", [manual.state.body.journal_id]);
   assert.equal(Number(manualRow.financial_year_id), Number(currentFy.id));
@@ -142,8 +142,9 @@ test("complete FY-2B runtime matrix uses real disposable MySQL", { skip: !enable
   assert.equal(Number(manualDetails.count), 2);
   const beforeJournalFailure = await counts(harness.pool);
   const invalidJournal = response();
-  await journalController.createJournalEntry({ user, body: { journal_date: "2026-08-18", narration: "Rollback journal", entries: [{ account_id: 801, debit: 10, credit: 0 }, { account_id: 999999, debit: 0, credit: 10 }] } }, invalidJournal.api);
-  assert.equal(invalidJournal.state.status, 500);
+  await journalController.createJournalEntry({ user, body: { idempotency_key: "66666666-6666-4666-8666-666666666666", journal_date: "2026-08-18", narration: "Rollback journal", entries: [{ account_id: 801, debit: 10, credit: 0 }, { account_id: 999999, debit: 0, credit: 10 }] } }, invalidJournal.api);
+  assert.equal(invalidJournal.state.status, 400);
+  assert.equal(invalidJournal.state.body.code, "MANUAL_JOURNAL_ACCOUNT_INVALID");
   assert.deepEqual(await counts(harness.pool), beforeJournalFailure);
 
   await harness.pool.query("INSERT INTO expenses(title,amount,expense_date,company_id,financial_year_id) VALUES ('Legacy NULL',1,'2025-08-19',301,NULL)");

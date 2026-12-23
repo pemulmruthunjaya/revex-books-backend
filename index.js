@@ -652,7 +652,7 @@ const livenessCheckHandler = (req, res) => {
 
 const readinessCheckHandler = async (req, res, next) => {
   try {
-    const report = await buildProductionReadinessReport();
+    const report = await buildProductionReadinessReport({ bindAddress: req.socket.server?.address()?.address });
 
     res.status(report.success ? 200 : 503).json(report);
   } catch (error) {

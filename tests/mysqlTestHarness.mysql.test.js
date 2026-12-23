@@ -30,7 +30,8 @@ test("actual Expense controller routes through disposable local MySQL", { skip: 
   assert.equal(columns[0].count, 7);
   assert.deepEqual(tables.map(({ name }) => name), [
     "accounts", "bill_items", "bills", "companies", "customers", "expenses",
-    "financial_year_events", "financial_years", "invoice_items", "invoice_settings",
+    "financial_year_events", "financial_years", "goods_receipt_items", "goods_receipts",
+    "inventory_transactions", "invoice_items", "invoice_settings",
     "invoices", "journal_entries", "journal_entry_details", "ledger_entries",
     "payments", "products", "receipt_entries", "user_company_memberships", "users",
     "vendor_payments", "vendors",

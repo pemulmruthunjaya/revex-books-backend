@@ -21,7 +21,7 @@ const adminSql = (sql) => {
   if (result.status !== 0) throw new Error(result.stderr || `mysql exited ${result.status}`);
 };
 
-const createHarness = async () => {
+const createHarness = async ({ accounting = false } = {}) => {
   const database = `${PREFIX}${Date.now()}_${process.pid}`;
   const host = "127.0.0.1";
   validateTestTarget({ host, database });
@@ -30,10 +30,13 @@ const createHarness = async () => {
   adminSql(`CREATE DATABASE \`${database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
 CREATE USER '${user}'@'127.0.0.1' IDENTIFIED BY '${password}';
 GRANT ALL PRIVILEGES ON \`${database}\`.* TO '${user}'@'127.0.0.1';`);
-  const pool = mysql.createPool({ host, user, password, database, waitForConnections: true, connectionLimit: 4, multipleStatements: true });
+  const config = { host, port: 3306, user, password, database };
+  if (accounting) Object.assign(config, { dateStrings: true, supportBigNumbers: true, bigNumberStrings: true });
+  const pool = mysql.createPool({ ...config, waitForConnections: true, connectionLimit: 4, multipleStatements: true });
   let closed = false;
   return {
     host, database, pool,
+    connect: () => mysql.createConnection(config),
     async apply(sql) { await pool.query(sql); },
     adminApply(sql) { adminSql(`USE \`${database}\`;\n${sql}`); },
     async close() {

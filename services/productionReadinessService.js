@@ -3,7 +3,7 @@ const path = require("path");
 
 const db = require("../db/connection");
 const { getJwtSecret } = require("../utils/jwtToken");
-const { getLaunchConfigurationIssues } = require("./launchReadinessService");
+const { getLaunchConfigurationIssues, isLaunchMode } = require("./launchReadinessService");
 const { assertTableColumns } = require("./schemaReadinessService");
 const { assertTrialInvitationReadiness } = require("./trialInvitationReadinessService");
 
@@ -97,9 +97,33 @@ const checkFile = (label, relativePath, required = true) => ({
   message: `${label} ${fileExists(relativePath) ? "found" : "missing"}`,
 });
 
-const buildProductionReadinessReport = async () => {
+// The audit script always evaluates launch readiness. Only a development server
+// explicitly bound to loopback can use the local runtime contract.
+function trialConfigurationCheck(env, bindAddress) {
+  const issues = getLaunchConfigurationIssues({ ...env, NODE_ENV: "production" });
+  const local = env.NODE_ENV === "development" && !isLaunchMode(env) &&
+    bindAddress === "127.0.0.1" && env.DB_HOST === "127.0.0.1" &&
+    /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(env.APP_URL) &&
+    Number(env.APP_URL.split(":").pop()) <= 65535 && env.CORS_ORIGINS === env.APP_URL;
+  if (local) {
+    const enforced = require("../utils/subscriptionEnforcementConfig").isSubscriptionEnforcementEnabled(env);
+    return {
+      ok: enforced, required: true, scope: "local", warning: true,
+      message: enforced
+        ? "Loopback development only. Subscription enforcement is enabled. Production launch and email delivery are not certified."
+        : "Local readiness requires SUBSCRIPTION_ENFORCEMENT_ENABLED=true",
+    };
+  }
+  return {
+    ok: issues.length === 0, required: true, scope: "launch",
+    message: issues.length
+      ? `Missing or invalid launch variables: ${issues.map(issue => issue.variable).join(", ")}`
+      : "Subscription enforcement, Microsoft Graph email, and public application URL are configured",
+  };
+}
+
+const buildProductionReadinessReport = async ({ bindAddress } = {}) => {
   const nodeEnv = process.env.NODE_ENV || "development";
-  const launchIssues = getLaunchConfigurationIssues({ ...process.env, NODE_ENV: "production" });
   const checks = {
     server: {
       ok: true,
@@ -110,13 +134,7 @@ const buildProductionReadinessReport = async () => {
     trialSchema: await checkTrialSchema(),
     trialInvitationSchema: await checkTrialInvitationSchema(),
     jwtSecret: checkJwtSecret(),
-    trialLaunchConfiguration: {
-      ok: launchIssues.length === 0,
-      required: true,
-      message: launchIssues.length
-        ? `Missing or invalid launch variables: ${launchIssues.map((issue) => issue.variable).join(", ")}`
-        : "Subscription enforcement, Microsoft Graph email, and public application URL are configured",
-    },
+    trialLaunchConfiguration: trialConfigurationCheck(process.env, bindAddress),
     cors: checkCors(),
     jsonBodyLimit: {
       ok: Boolean(process.env.JSON_BODY_LIMIT || "25mb"),
@@ -170,4 +188,5 @@ const buildProductionReadinessReport = async () => {
 
 module.exports = {
   buildProductionReadinessReport,
+  trialConfigurationCheck,
 };

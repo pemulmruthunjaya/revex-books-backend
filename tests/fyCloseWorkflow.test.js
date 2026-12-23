@@ -14,13 +14,15 @@ test("real close planner carries permanent balances and transfers 800 profit wit
 });
 test("lifecycle extends the passed service workflow and retains guarded migration prerequisites",()=>{
   const source=fs.readFileSync(path.join(__dirname,"fyPilotWorkflow.mysql.test.js"),"utf8"),close=fs.readFileSync(path.join(__dirname,"helpers/fyCloseWorkflowProof.js"),"utf8");
-  for(const name of ["2026-08-02-opening-balance-equity.sql","2026-08-26-cash-credit-sales-invoice-foundation.sql","2026-10-04-annual-subledger-carry-forward","2026-10-09-inventory-gl-protection","2026-11-21-manual-journal-idempotency"])assert.ok(source.includes(name));
+  const schema=fs.readFileSync(path.join(__dirname,"helpers/workflowSchema.js"),"utf8");
+  assert.ok(source.includes("await installWorkflowSchema(cx,"));
+  for(const name of ["2026-08-02-opening-balance-equity.sql","2026-08-26-cash-credit-sales-invoice-foundation.sql","2026-10-04-annual-subledger-carry-forward","2026-10-09-inventory-gl-protection","2026-11-21-manual-journal-idempotency"])assert.ok(schema.includes(name));
   assert.ok(source.indexOf('await require("./helpers/fyCloseWorkflowProof")')>source.indexOf("all authoritative reports reconcile exact final balances"));
   assert.doesNotMatch(close,/cx\.query\(["'`](?:INSERT|UPDATE|DELETE|ALTER|CREATE|DROP)/);
   for(const call of ["transitionFinancialYear","service.preview","service.begin","service.finalize","service.lock","receipt.createReceipt","payment.recordVendorPayment"])assert.ok(close.includes(call));
 });
 test("report-read foundation precedes close foundation and all preview reads have table prerequisites",()=>{
-  const workflow=fs.readFileSync(path.join(__dirname,"fyPilotWorkflow.mysql.test.js"),"utf8");
+  const workflow=fs.readFileSync(path.join(__dirname,"helpers/workflowSchema.js"),"utf8");
   const report=workflow.indexOf('"2026-09-11-report-read-schema-foundation.sql"');
   assert.ok(report>workflow.indexOf('"2026-09-09-financial-year-lifecycle-open-event.sql"'));
   assert.ok(report<workflow.indexOf('"2026-09-12-financial-year-close-foundation.sql"'));

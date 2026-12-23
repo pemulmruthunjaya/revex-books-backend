@@ -18,7 +18,7 @@ const applyRuntimeFixture = async (harness) => {
     INSERT INTO user_company_memberships VALUES (401,301,1);
     INSERT INTO customers VALUES (501,301,'Synthetic Customer','9999999999',30,'Synthetic Shipping','Synthetic Billing');
     INSERT INTO vendors VALUES (601,301,'Synthetic Vendor','Active');
-    INSERT INTO products VALUES (701,301,'Synthetic Product',100,150,80,18);
+    INSERT INTO products(id,company_id,name,stock,sellingPrice,purchase_price,gst,unit,status) VALUES (701,301,'Synthetic Product',100,150,80,18,'PCS','Active');
     INSERT INTO accounts(id,account_code,account_name,account_type,status,company_id) VALUES
       (801,'CASH-TEST','Synthetic Cash','ASSET',1,301),(802,'BANK-TEST','Synthetic Bank','ASSET',1,301);
     INSERT INTO invoice_settings VALUES (301,'SYN-',1);

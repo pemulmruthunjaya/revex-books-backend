@@ -11,7 +11,7 @@ test("database IDs and counts preserve exact integer identity across driver repr
   assert.throws(() => values.id(0));
   const source = fs.readFileSync(path.join(__dirname, "fyPilotWorkflow.mysql.test.js"), "utf8");
   assert.match(source, /values.id\(received\[0\].id\), values.id\(received\[1\].id\)/);
-  assert.doesNotMatch(source, /Number\(/);
+  assert.doesNotMatch(source + fs.readFileSync(path.join(__dirname, "helpers/workflowSchema.js"), "utf8"), /Number\(/);
 });
 test("database decimals, booleans and timestamps normalize only exact representations", () => {
   for (const v of [1180, "1180", "1180.0", "1180.00"]) assert.equal(values.money(v), "1180.00");
@@ -57,12 +57,15 @@ test("workflow fixture uses the committed posting services rather than synthetic
   const source = fs.readFileSync(path.join(__dirname, "fyPilotWorkflow.mysql.test.js"), "utf8");
   for (const name of ["createManualJournal", "createPurchaseOrder", "createBillFromGrn", "executeInvoiceCreationRequest", "recordVendorPayment", "createReceipt", "createAcquisition", "recordCost", "approveCost", "postAcquisition"]) assert.ok(source.includes(name));
   assert.doesNotMatch(source, /(?:cx|c)\.query\(["'`]INSERT INTO (?:journal_entries|journal_entry_details|bills|bill_items|invoices|invoice_items|payments|vendor_payments|receipt_entries|inventory_transactions|iv_records)\b/);
-  assert.match(source, /2026-11-21-manual-journal-idempotency/);
-  const advanced = source.indexOf('"2026-08-24-sales-invoice-advanced-fields.sql"');
-  const cashCredit = source.indexOf('"2026-08-26-cash-credit-sales-invoice-foundation.sql"');
-  const settlement = source.indexOf('"2026-08-26-sales-invoice-payment-settlement-foundation.sql"');
+  const schema = fs.readFileSync(path.join(__dirname, "helpers/workflowSchema.js"), "utf8");
+  assert.match(schema, /2026-11-21-manual-journal-idempotency/);
+  const advanced = schema.indexOf('"2026-08-24-sales-invoice-advanced-fields.sql"');
+  const cashCredit = schema.indexOf('"2026-08-26-cash-credit-sales-invoice-foundation.sql"');
+  const settlement = schema.indexOf('"2026-08-26-sales-invoice-payment-settlement-foundation.sql"');
   assert.ok(advanced >= 0 && cashCredit > advanced && settlement > cashCredit);
-  assert.ok(source.indexOf("WORKFLOW_INVOICE_PREREQUISITE_MISSING") < source.indexOf("bootstrap only tenant masters"));
+  assert.ok(schema.includes("WORKFLOW_INVOICE_PREREQUISITE_MISSING"));
+  const install = source.indexOf("await installWorkflowSchema(cx,");
+  assert.ok(install >= 0 && install < source.indexOf("bootstrap only tenant masters"));
 });
 test("deterministic scenario independently balances fixed-point accounting", () => {
   const purchase = 10n * 10000n + 10n * 20000n, tax = purchase * 18n / 100n;

@@ -29,6 +29,8 @@ test("isolated inventory valuation migration, concurrency, rollback and replay p
     const [[empty]] = await admin.query("SELECT COUNT(*) n FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE()");
     assert.equal(Number(empty.n), 0, "preallocated disposable database must be empty");
     pool = mysql.createPool({ ...config, database, connectionLimit: 6 });
+    // Native preparers have no internal invitations. Keep the live capability lookup in the test.
+    await pool.query("CREATE TABLE internal_member_invitations (id BIGINT UNSIGNED PRIMARY KEY,target_user_id BIGINT UNSIGNED NOT NULL) ENGINE=InnoDB");
     await pool.query("CREATE TABLE companies (id BIGINT UNSIGNED PRIMARY KEY) ENGINE=InnoDB");
     await pool.query("CREATE TABLE products (id BIGINT UNSIGNED PRIMARY KEY,company_id BIGINT UNSIGNED NOT NULL,stock DECIMAL(10,2) NOT NULL DEFAULT 0,opening_stock DECIMAL(10,2) NOT NULL DEFAULT 0) ENGINE=InnoDB");
     await pool.query("CREATE TABLE users (id BIGINT UNSIGNED PRIMARY KEY,company_id BIGINT UNSIGNED NOT NULL,role VARCHAR(30) NOT NULL,is_active INT NOT NULL) ENGINE=InnoDB");

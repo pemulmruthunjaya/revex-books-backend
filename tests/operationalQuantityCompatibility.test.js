@@ -4,6 +4,7 @@ const math = require("../services/inventoryValuationMath");
 function controller() {
   const exports = {};
   const mocks = {
+    "../services/invoiceBalanceService": { readInvoiceBalances() { throw Error("Unexpected invoice balance read during creation"); } },
     "../db/connection": {}, "../utils/errorResponse": {}, "../services/receiptEntryService": {}, "../services/salesInvoiceAccountingService": {},
     "../services/financialYearService": { rejectClientFinancialYear() {}, requireFinancialYearForPosting: async () => ({ id: 1 }) },
     "../services/inventoryGlService": { transaction: async () => {}, preflightSale: async () => true },

@@ -32,12 +32,18 @@ test("real MySQL multi-receipt transactions, retries, rollback, and concurrency"
     [`${marker}-Other`, companyId]
   );
   const customerId = customerResult.insertId;
+  const receiptDate = "2026-08-28";
+  const [years] = await db.query(
+    "SELECT id FROM financial_years WHERE company_id=? AND ? BETWEEN start_date AND end_date AND status='OPEN'",
+    [companyId, receiptDate]
+  );
+  assert.equal(years.length, 1, "receipt fixture requires a single open financial year");
   const insertInvoice = async (suffix, total, selectedCustomer = customerId, selectedCompany = companyId, createdBy = 13) => {
     const [result] = await db.query(
       `INSERT INTO invoices
-       (company_id,created_by,invoice_number,invoice_date,customer_id,customer_name,total_amount,status,payment_status)
-       VALUES (?,?,?,CURRENT_DATE,?,?,?,'pending','UNPAID')`,
-      [selectedCompany, createdBy, `${marker}-${suffix}`, selectedCustomer, `${marker}-Customer`, total]
+       (company_id,created_by,invoice_number,invoice_date,financial_year_id,customer_id,customer_name,total_amount,status,payment_status)
+       VALUES (?,?,?,?,?,?,?,?,'pending','UNPAID')`,
+      [selectedCompany, createdBy, `${marker}-${suffix}`, receiptDate, years[0].id, selectedCustomer, `${marker}-Customer`, total]
     );
     return result.insertId;
   };
@@ -53,7 +59,7 @@ test("real MySQL multi-receipt transactions, retries, rollback, and concurrency"
   const wrongCustomerInvoice = await insertInvoice("WRONG-CUSTOMER", 500, otherCustomerResult.insertId);
 
   const base = {
-    receipt_date: "2026-08-28", receipt_type: "CUSTOMER", customer_id: customerId,
+    receipt_date: receiptDate, receipt_type: "CUSTOMER", customer_id: customerId,
     received_in_account_id: cash.id, payment_mode: "cash", reference_number: marker,
   };
 

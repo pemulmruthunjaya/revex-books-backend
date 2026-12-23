@@ -23,11 +23,11 @@ test("FY lifecycle is atomic, tenant scoped, append-only, and concurrency safe",
   let pool;
   t.after(async () => {
     if (pool) await pool.end();
-    admin(`DROP DATABASE IF EXISTS \`${database}\`; DROP USER IF EXISTS '${user}'@'localhost';`);
+    admin(`DROP DATABASE IF EXISTS \`${database}\`; DROP USER IF EXISTS '${user}'@'127.0.0.1';`);
   });
   admin(`CREATE DATABASE \`${database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-    CREATE USER '${user}'@'localhost' IDENTIFIED BY '${password}';
-    GRANT ALL PRIVILEGES ON \`${database}\`.* TO '${user}'@'localhost';`);
+    CREATE USER '${user}'@'127.0.0.1' IDENTIFIED BY '${password}';
+    GRANT ALL PRIVILEGES ON \`${database}\`.* TO '${user}'@'127.0.0.1';`);
   admin(`CREATE TABLE companies(id INT PRIMARY KEY,name VARCHAR(255) NOT NULL) ENGINE=InnoDB;
     CREATE TABLE users(id INT PRIMARY KEY,company_id INT NULL,name VARCHAR(100) NOT NULL,FOREIGN KEY(company_id) REFERENCES companies(id)) ENGINE=InnoDB;
     CREATE TABLE user_company_memberships(user_id INT,company_id INT,is_active TINYINT NOT NULL DEFAULT 1,PRIMARY KEY(user_id,company_id),FOREIGN KEY(user_id) REFERENCES users(id),FOREIGN KEY(company_id) REFERENCES companies(id)) ENGINE=InnoDB;
@@ -87,9 +87,12 @@ test("FY lifecycle is atomic, tenant scoped, append-only, and concurrency safe",
   }
 
   const [[closed]] = await pool.query("SELECT id FROM financial_years WHERE company_id=1 AND code='FY25'");
-  await transitionFinancialYear({companyId:1,financialYearId:closed.id,targetStatus:"LOCKED",actorUserId:1,reason:"archive complete",confirmation:"LOCK"},pool);
+  // Only the audited close service may lock. Generic status changes must fail closed.
+  await assert.rejects(transitionFinancialYear({companyId:1,financialYearId:closed.id,targetStatus:"LOCKED",actorUserId:1,reason:"archive complete",confirmation:"LOCK"},pool),{code:"FINANCIAL_YEAR_CLOSE_NOT_AVAILABLE",status:409});
+  const [[unchanged]] = await pool.query("SELECT status FROM financial_years WHERE id=?",[closed.id]);
+  assert.equal(unchanged.status,"CLOSED");
   await assert.rejects(transitionFinancialYear({companyId:1,financialYearId:closed.id,targetStatus:"OPEN",actorUserId:1,reason:"no"},pool),{code:"FINANCIAL_YEAR_TRANSITION_NOT_ALLOWED"});
-  await assert.rejects(transitionFinancialYear({companyId:2,financialYearId:closed.id,targetStatus:"LOCKED",actorUserId:2,reason:"x",confirmation:"LOCK"},pool),{code:"FINANCIAL_YEAR_NOT_FOUND"});
+  await assert.rejects(transitionFinancialYear({companyId:2,financialYearId:closed.id,targetStatus:"OPEN",actorUserId:2,reason:"x"},pool),{code:"FINANCIAL_YEAR_NOT_FOUND"});
 
   await assert.rejects(pool.query("UPDATE financial_year_events SET reason='changed' WHERE financial_year_id=?",[draft.id]),/append-only/i);
   await assert.rejects(pool.query("DELETE FROM financial_year_events WHERE financial_year_id=?",[draft.id]),/append-only/i);

@@ -27,11 +27,11 @@ test("core accounting posting and mutation locks serialize with FY transitions",
   let pool;
   t.after(async () => {
     if (pool) await pool.end();
-    admin(`DROP DATABASE IF EXISTS \`${database}\`; DROP USER IF EXISTS '${user}'@'localhost';`);
+    admin(`DROP DATABASE IF EXISTS \`${database}\`; DROP USER IF EXISTS '${user}'@'127.0.0.1';`);
   });
   admin(`CREATE DATABASE \`${database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-    CREATE USER '${user}'@'localhost' IDENTIFIED BY '${password}';
-    GRANT ALL PRIVILEGES ON \`${database}\`.* TO '${user}'@'localhost';`);
+    CREATE USER '${user}'@'127.0.0.1' IDENTIFIED BY '${password}';
+    GRANT ALL PRIVILEGES ON \`${database}\`.* TO '${user}'@'127.0.0.1';`);
   admin(`CREATE TABLE companies(id INT PRIMARY KEY,name VARCHAR(255) NOT NULL) ENGINE=InnoDB;
     CREATE TABLE users(id INT PRIMARY KEY,company_id INT NULL,name VARCHAR(100) NOT NULL) ENGINE=InnoDB;
     CREATE TABLE user_company_memberships(user_id INT,company_id INT,is_active TINYINT NOT NULL DEFAULT 1,PRIMARY KEY(user_id,company_id)) ENGINE=InnoDB;
