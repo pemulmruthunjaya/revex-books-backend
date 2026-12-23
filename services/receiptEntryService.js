@@ -1,3 +1,4 @@
+const { invoiceConflict } = require("./directPaymentEligibility");
 const crypto = require("node:crypto");
 const { resolveAccountsReceivable } = require("./accountsReceivableResolver");
 const db = require("../db/connection");
@@ -115,7 +116,7 @@ const getCustomerOpenInvoices = async (companyId, customerId, executor = db) => 
   if (!customers.length) return null;
 
   const [invoices] = await executor.query(
-    `SELECT i.id, i.invoice_number, i.invoice_date, i.total_amount,
+    `SELECT i.id, i.invoice_number, i.invoice_date, i.total_amount, i.status, i.payment_status,
             COALESCE(SUM(p.amount), 0) AS already_paid,
             GREATEST(i.total_amount - COALESCE(SUM(p.amount), 0), 0) AS outstanding_amount
      FROM invoices i
@@ -131,12 +132,15 @@ const getCustomerOpenInvoices = async (companyId, customerId, executor = db) => 
            AND o.entry_kind = 'ORIGINAL'
        )
        AND LOWER(COALESCE(i.status, 'pending')) <> 'cancelled'
-     GROUP BY i.id, i.invoice_number, i.invoice_date, i.total_amount
+     GROUP BY i.id, i.invoice_number, i.invoice_date, i.total_amount, i.status, i.payment_status
      HAVING outstanding_amount > 0
      ORDER BY i.invoice_date, i.id`,
     [companyId, customers[0].id, customers[0].name]
   );
-  return { customer: customers[0], invoices };
+  return {
+    customer: customers[0],
+    invoices: invoices.filter(row => !invoiceConflict(row, row.already_paid)),
+  };
 };
 
 const clean = (value, maxLength) => {
@@ -385,7 +389,7 @@ const postReceipt = async (connection, body, user, context = {}) => {
       const invoiceIds = allocationPlan.allocations.map((allocation) => allocation.invoiceId);
       const placeholders = invoiceIds.map(() => "?").join(",");
       const [lockedInvoices] = await connection.query(
-        `SELECT id, invoice_number, total_amount, status, customer_id, customer_name, financial_year_id
+        `SELECT id, invoice_number, total_amount, status, payment_status, customer_id, customer_name, financial_year_id
          FROM invoices
          WHERE company_id = ? AND id IN (${placeholders})
          ORDER BY id
@@ -427,6 +431,9 @@ const postReceipt = async (connection, body, user, context = {}) => {
       invoices = invoices.map((invoice) => {
         const alreadyPaidMinor = paidByInvoice.get(Number(invoice.id)) || 0;
         const totalMinor = moneyToMinor(invoice.total_amount, "Invoice total");
+        if (invoiceConflict(invoice, minorToMoney(alreadyPaidMinor))) {
+          throw Object.assign(new Error("Reconcile the invoice's payment history before collecting again."), { status: 409 });
+        }
         const outstandingMinor = Math.max(totalMinor - alreadyPaidMinor, 0);
         if (invoice.allocation.amountMinor > outstandingMinor) {
           throw Object.assign(

@@ -6,6 +6,9 @@ const run = async () => {
   const originalQuery = db.query;
   const originalGetConnection = db.getConnection;
   const calls = [];
+  let billYear = "OPEN";
+  let storedPaid = 0;
+  let successful = 0;
 
   db.query = async (sql) => {
     throw new Error(`Unexpected pool query: ${sql}`);
@@ -21,12 +24,12 @@ const run = async () => {
       const schema = paymentSchemaQuery(sql, params);
       if (schema) return schema;
       if (sql.includes("FROM iv_operations")) return [[]]; // no approved GL cutover
-      if (sql.includes("FROM financial_years")) return [[{ id: 2026, company_id: 2, code: "FY26", name: "FY 2026", start_date: "2026-04-01", end_date: "2027-03-31", status: "OPEN", is_default: 1, source: "MANUAL", created_by: 3 }]];
+      if (sql.includes("FROM financial_years")) return [[{ id: 2026, company_id: 2, code: "FY26", name: "FY 2026", start_date: "2026-04-01", end_date: "2027-03-31", status: sql.includes("BETWEEN") ? "OPEN" : billYear, is_default: 1, source: "MANUAL", created_by: 3 }]];
       if (sql.includes("SELECT id,journal_entry_id FROM vendor_payments")) return [[]];
       if (sql.includes("FROM bills b INNER JOIN vendors")) {
-        return [[{ id: 13, vendor_id: 7, bill_number: "BILL-0013", total_amount: 784, financial_year_id: 2026, vendor_name: "PKD Traders" }]];
+        return [[{ id: 13, vendor_id: 7, bill_number: "BILL-0013", total_amount: 784, paid_amount: storedPaid, financial_year_id: 2026, vendor_name: "PKD Traders" }]];
       }
-      if (sql.includes("COALESCE(SUM(amount),0) paid")) return [[{ paid: 0 }]];
+      if (sql.includes("COALESCE(SUM(amount),0) paid")) return [[{ paid: successful }]];
       if (sql.includes("FROM accounts a LEFT JOIN accounts p")) {
         return [[{ id: 4, account_name: "Bank", account_type: "ASSET", parent_account_name: "Bank Accounts" }]];
       }
@@ -59,7 +62,7 @@ const run = async () => {
     status: "Paid",
   });
 
-  const result = await recordVendorPayment({
+  const request = {
     vendor_id: 7,
     bill_id: 13,
     amount: 784,
@@ -68,7 +71,21 @@ const run = async () => {
     paid_from_account_id: 4,
     reference_number: "552655525",
     idempotency_key: "vendor-payment-test-1",
-  }, { company_id: 2, user_id: 3 });
+  };
+  const actor = { company_id: 2, user_id: 3 };
+  for (const [stored, linked] of [[784, 0], [100, 0], [100, 99.99]]) {
+    storedPaid = stored;
+    successful = linked;
+    await assert.rejects(recordVendorPayment({ ...request, amount: 1 }, actor),
+      error => error.status === 409 && /Reconcile/.test(error.message));
+  }
+  billYear = "LOCKED";
+  await assert.rejects(recordVendorPayment(request, actor), { code: "FINANCIAL_YEAR_LOCKED" });
+  billYear = "OPEN";
+  assert(!calls.some(({ sql }) => /^\s*(INSERT|UPDATE|DELETE)/i.test(sql)));
+  assert(calls.some(({ sql }) => /b\.paid_amount/.test(sql) && /FOR UPDATE/.test(sql)));
+  storedPaid = successful = 0;
+  const result = await recordVendorPayment(request, actor);
 
   assert.strictEqual(result.status, "Paid");
   const journalCall = calls.find(({ sql }) => sql.includes("INSERT INTO journal_entries"));

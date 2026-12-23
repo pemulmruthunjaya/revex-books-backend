@@ -1,3 +1,4 @@
+const { billConflict } = require("./directPaymentEligibility");
 const db = require("../db/connection");
 const { isCashBankAccount } = require("./receiptEntryService");
 const { requireFinancialYearForPosting, requireFinancialYearForMutation, rejectClientFinancialYear } = require("./financialYearService");
@@ -83,7 +84,7 @@ const recordVendorPayment = async (body, user) => {
       return { payment_id: duplicate[0].id, journal_entry_id: duplicate[0].journal_entry_id, duplicate: true };
     }
     const [billRows] = await connection.query(
-      `SELECT b.id,b.vendor_id,b.bill_number,b.total_amount,b.financial_year_id,v.name vendor_name
+      `SELECT b.id,b.vendor_id,b.bill_number,b.total_amount,b.paid_amount,b.status,b.financial_year_id,v.name vendor_name
        FROM bills b INNER JOIN vendors v
          ON v.id=b.vendor_id AND v.company_id=b.company_id
        WHERE b.id=? AND b.vendor_id=? AND b.company_id=?
@@ -96,9 +97,12 @@ const recordVendorPayment = async (body, user) => {
     await requireFinancialYearForMutation(companyId, bill.financial_year_id, connection);
     const [paidRows] = await connection.query(
       `SELECT COALESCE(SUM(amount),0) paid
-       FROM vendor_payments WHERE bill_id=? AND company_id=? AND status='SUCCESS'`,
+       FROM vendor_payments WHERE bill_id=? AND company_id=? AND status='SUCCESS' FOR UPDATE`,
       [bill.id, companyId]
     );
+    if (billConflict(bill, paidRows[0].paid)) {
+      throw paymentError("Reconcile the bill's payment history before paying it again.", 409);
+    }
     const alreadyPaid = Number(paidRows[0].paid || 0);
     const outstanding = Math.max(Number(bill.total_amount) - alreadyPaid, 0);
     if (amount > outstanding) throw paymentError(`Payment exceeds outstanding amount of ${outstanding.toFixed(2)}`);

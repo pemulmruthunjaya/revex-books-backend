@@ -1,9 +1,10 @@
 "use strict";
 
+const { billConflict } = require("./directPaymentEligibility");
 const annual = require("./annualSubledgerService");
 
 function projectBillBalance(row, historical) {
-  const { direct_paid, opening_amount, allocated, reversed, ...bill } = row;
+  const { direct_paid, lifetime_paid = direct_paid, opening_amount, allocated, reversed, ...bill } = row;
   const total = annual.minor(bill.total_amount);
   let paid, due;
   if (opening_amount != null) {
@@ -18,8 +19,12 @@ function projectBillBalance(row, historical) {
     if (!historical && stored > paid) paid = stored;
     due = total > paid ? total - paid : 0n;
   }
+  const blocked = opening_amount != null || billConflict(bill, lifetime_paid);
+  const available = total - annual.minor(lifetime_paid);
+  const limit = available < due ? available : due;
   return {
     ...bill,
+    direct_payment_limit: annual.money(blocked || limit <= 0n ? 0n : limit),
     carried_forward: opening_amount != null,
     paid_amount: annual.money(paid),
     due_amount: annual.money(due),
@@ -51,16 +56,17 @@ async function readBillBalances(db, companyId, { asOf, vendorId, billId } = {}) 
       ${detail ? `v.phone AS vendor_phone, v.email AS vendor_email,
         v.gst_number AS vendor_gst_number, v.address AS vendor_address,
         gr.grn_number AS source_grn_number, po.po_number AS source_po_number,` : ""}
-      p.direct_paid, o.original_amount AS opening_amount, t.allocated, t.reversed
+      p.direct_paid, p.lifetime_paid, o.original_amount AS opening_amount, t.allocated, t.reversed
     FROM bills b
     LEFT JOIN vendors v ON v.id=b.vendor_id AND v.company_id=b.company_id
       ${detail ? `LEFT JOIN goods_receipts gr ON gr.id=b.source_grn_id AND gr.company_id=b.company_id
         LEFT JOIN purchase_orders po ON po.id=b.source_purchase_order_id AND po.company_id=b.company_id`
         : "AND (v.status IS NULL OR v.status <> 'Inactive')"}
     LEFT JOIN LATERAL (
-      SELECT COALESCE(SUM(amount),0) AS direct_paid
+      SELECT COALESCE(SUM(CASE WHEN payment_date<=? THEN amount ELSE 0 END),0) AS direct_paid,
+        COALESCE(SUM(amount),0) AS lifetime_paid
       FROM vendor_payments
-      WHERE company_id=b.company_id AND bill_id=b.id AND status='SUCCESS' AND payment_date<=?
+      WHERE company_id=b.company_id AND bill_id=b.id AND status='SUCCESS'
     ) p ON TRUE
     LEFT JOIN subledger_opening_items o ON o.company_id=b.company_id AND o.id=(
       SELECT s.id FROM subledger_opening_items s

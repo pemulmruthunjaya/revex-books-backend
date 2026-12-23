@@ -1,3 +1,4 @@
+const { invoiceConflict } = require("./directPaymentEligibility");
 const db = require("../db/connection");
 const { moneyToMinor, minorToMoney } = require("./receiptEntryService");
 
@@ -14,7 +15,7 @@ const ELIGIBLE_INVOICES_SQL = `
     i.invoice_type,
     i.invoice_date,
     i.due_date,
-    i.total_amount,
+    i.total_amount, i.status, i.payment_status,
     COALESCE(payment_totals.paid_amount, 0.00) AS paid_amount,
     CASE
       WHEN i.due_date IS NULL THEN NULL
@@ -145,6 +146,7 @@ const normalizeInvoice = (row) => {
   const isOverdue = outstandingMinor > 0 && overdueDays !== null && overdueDays > 0;
 
   return {
+    receipt_blocked: invoiceConflict(row, row.paid_amount ?? 0),
     invoice_id: Number(row.invoice_id),
     invoice_number: row.invoice_number,
     invoice_type: row.invoice_type || null,

@@ -1,5 +1,6 @@
 "use strict";
 
+const { invoiceConflict } = require("./directPaymentEligibility");
 const annual = require("./annualSubledgerService");
 
 function projectBalance(row, historical) {
@@ -15,6 +16,7 @@ function projectBalance(row, historical) {
     if (due > total) annual.fail("ANNUAL_BALANCE_INVALID");
     paid = total - due;
   }
+  if (!historical) invoice.receipt_blocked = opening_amount != null || invoiceConflict(row, direct_paid);
   invoice.paid_amount = annual.money(paid);
   invoice.due_amount = annual.money(due);
   invoice.status = status;

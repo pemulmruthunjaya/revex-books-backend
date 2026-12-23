@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const { roleRow, isRoleQuery } = require("./helpers/accountsReceivableFixture");
 const {
+  getCustomerOpenInvoices,
   assertIdempotentReceiptEquivalent,
   moneyToMinor,
   normalizeCustomerAllocations,
@@ -146,4 +147,37 @@ test("forced failure during allocation propagates to the owning transaction", as
   );
   assert.equal(connection.calls.filter(({ sql }) => sql.includes("INSERT INTO receipt_entries")).length, 1);
   assert.equal(connection.calls.filter(({ sql }) => sql.includes("INSERT INTO journal_entries")).length, 1);
+});
+
+test("a conflicting paid or partial invoice rejects the entire receipt before any write", async () => {
+  for (const flags of [{ status: "paid" }, { payment_status: "PAID" }, { payment_status: "PARTIAL" }]) {
+    const connection = makeConnection({
+      invoices: [invoices[0], { ...invoices[1], ...flags }],
+      paidRows: flags.status ? [{ invoice_id: 22, amount: "100.00" }] : [],
+    });
+    await assert.rejects(postReceipt(connection, customerReceipt(), { company_id: 4, user_id: 13 },
+      { financialYear: { id: 2026 } }), error => error.status === 409 && /Reconcile/.test(error.message));
+    assert(!connection.calls.some(({ sql }) => /^\s*(INSERT|UPDATE|DELETE)/i.test(sql)));
+    assert(connection.calls.some(({ sql }) => /payment_status/.test(sql) && /FOR UPDATE/.test(sql)));
+  }
+});
+
+test("Receipt Entry excludes unresolved statuses and accepts a supported partial balance", async () => {
+  const rows = [
+    { ...invoices[0], status: "paid", already_paid: "100.00" },
+    { ...invoices[1], payment_status: "PARTIAL", already_paid: "100.00" },
+  ];
+  const result = await getCustomerOpenInvoices(4, 1, { query: async sql =>
+    sql.includes("FROM customers") ? [[{ id: 1, name: "Ramki" }]] : [rows] });
+  assert.deepEqual(result.invoices, [rows[1]]);
+});
+
+test("locked invoice year takes precedence over a legacy discrepancy", async () => {
+  const connection = makeConnection({ invoices: invoices.map(row => ({ ...row, status: "paid" })) });
+  const query = connection.query.bind(connection);
+  connection.query = (sql, params) => sql.includes("FROM financial_years") && !sql.includes("BETWEEN")
+    ? [[{ id: 2026, company_id: 4, status: "LOCKED" }]] : query(sql, params);
+  await assert.rejects(postReceipt(connection, customerReceipt(), { company_id: 4, user_id: 13 }),
+    { code: "FINANCIAL_YEAR_LOCKED" });
+  assert(!connection.calls.some(({ sql }) => /^\s*(INSERT|UPDATE|DELETE)/i.test(sql)));
 });

@@ -144,7 +144,9 @@ test("SQL establishes ownership only by company/customer IDs and never receipt h
   assert.match(ELIGIBLE_INVOICES_SQL, /<> 'cancelled'/);
   assert.doesNotMatch(ELIGIBLE_INVOICES_SQL, /customer_name/i);
   assert.doesNotMatch(ELIGIBLE_INVOICES_SQL, /receipt_entries/i);
-  assert.doesNotMatch(ELIGIBLE_INVOICES_SQL, /payment_status/i);
+  // Read stored flags for eligibility only. They must never filter or value the ledger.
+  assert.match(ELIGIBLE_INVOICES_SQL, /i\.status, i\.payment_status/);
+  assert.doesNotMatch(ELIGIBLE_INVOICES_SQL.split("FROM invoices i")[1], /payment_status/i);
   assert.match(ADVANCE_BALANCE_SQL, /status IN \('UNAPPLIED', 'PARTIALLY_APPLIED'\)/);
 });
 
@@ -153,4 +155,12 @@ test("SQL ordering is deterministic and known due dates precede missing dates", 
   assert.match(ELIGIBLE_INVOICES_SQL, /i\.due_date ASC/);
   assert.match(ELIGIBLE_INVOICES_SQL, /i\.invoice_date ASC/);
   assert.match(ELIGIBLE_INVOICES_SQL, /i\.id ASC/);
+});
+
+test("legacy flags restrict collection without changing financial totals", () => {
+  const row = invoice({ status: "paid", paid_amount: "20.00" });
+  const result = buildFinancialSummary(customer, [row], 0);
+  assert.equal(result.summary.total_received, 20);
+  assert.equal(result.summary.total_outstanding, 27.2);
+  assert.equal(result.outstanding_invoices[0].receipt_blocked, true);
 });

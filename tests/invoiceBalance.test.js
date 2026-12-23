@@ -33,3 +33,11 @@ test("legacy paid flag cannot backdate a later direct payment", () => {
 test("invalid cutoff fails before querying", async () => {
   await assert.rejects(readInvoiceBalances(null, 1, "2027-02-29"), { code: "ANNUAL_INVALID_DATE" });
 });
+
+test("incomplete paid evidence blocks direct collection and does not backdate receipts", () => {
+  const row = { ...invoice, status: "paid", payment_status: null };
+  assert.equal(projectBalance(row, false).receipt_blocked, true);
+  assert.equal(projectBalance({ ...row, direct_paid: "0.00" }, true).due_amount, "2000.00");
+  assert.equal(projectBalance(invoice, false).receipt_blocked, false);
+  assert.equal(projectBalance({ ...opening, reversed: "100.00" }, false).receipt_blocked, true);
+});

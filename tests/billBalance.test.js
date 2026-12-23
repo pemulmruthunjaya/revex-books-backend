@@ -42,3 +42,19 @@ test("inconsistent opening allocations fail closed", () => {
 test("invalid date is rejected before the query", async () => {
   await assert.rejects(readBillBalances(null, 1, { asOf: "2027-02-29" }), { code: "ANNUAL_INVALID_DATE" });
 });
+
+test("legacy bill evidence blocks collection without backdating stored totals", () => {
+  for (const paid_amount of ["500.00", "1500.00"]) {
+    const legacy = { ...bill, paid_amount, direct_paid: "0.00", lifetime_paid: "0.00" };
+    const dated = projectBillBalance(legacy, true);
+    assert.equal(dated.due_amount, "1500.00");
+    assert.equal(dated.direct_payment_limit, "0.00");
+    assert.equal(projectBillBalance(legacy, false).direct_payment_limit, "0.00");
+  }
+  assert.equal(projectBillBalance({ ...bill, direct_paid: "499.99" }, false).direct_payment_limit, "0.00");
+  assert.equal(projectBillBalance(bill, false).direct_payment_limit, "1000.00");
+  const before = projectBillBalance({ ...bill, direct_paid: "0.00", lifetime_paid: "500.00" }, true);
+  assert.equal(before.due_amount, "1500.00");
+  assert.equal(before.direct_payment_limit, "1000.00");
+  assert.equal(projectBillBalance({ ...opening, reversed: "200.00" }, false).direct_payment_limit, "0.00");
+});
